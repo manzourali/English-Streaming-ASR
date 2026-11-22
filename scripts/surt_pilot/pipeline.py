@@ -74,7 +74,10 @@ def exposure(paths):
     sets = {key: set() for key in keys}
     missing_speakers = 0
     for path in paths:
-        for row in walk_records(read(path)):
+        value = read(path)
+        if isinstance(value, dict) and value.get('usage_class') == 'source_access_metadata_only':
+            continue
+        for row in walk_records(value):
             for key in keys:
                 if row.get(key):
                     sets[key].add(row[key])
@@ -91,6 +94,23 @@ def split_for(speaker, config):
         if bucket < boundary:
             return split
     raise ValueError('split percentages must sum to 100')
+
+
+def grouped_splits(candidates, config):
+    """Freeze speaker allocation before audio decoding; never tune to test quality."""
+    speakers = set(sorted({r['speaker_hash'] for r in candidates},
+                          key=lambda s: (hashed(str(config['seed']) + ':' + s), s))[:config['limits']['speakers']])
+    forced = {r['speaker_hash'] for r in candidates if r.get('prior_model_exposure')} & speakers
+    eligible = sorted(speakers - forced, key=lambda s: (hashed(str(config['seed']) + ':' + s), s))
+    minimum = config['minimum_speakers_per_split']
+    valid = max(minimum, len(eligible) * config['split_percent']['validation'] // 100)
+    test = max(minimum, len(eligible) * config['split_percent']['test'] // 100)
+    if len(eligible) < valid + test or len(eligible) - valid - test + len(forced) < minimum:
+        raise ValueError('Need at least two independent speakers in EACH split for later two-speaker mixtures (six total); bounded pool is insufficient. Do not change seed or relax test independence.')
+    result = {s: 'train' for s in forced}
+    for index, speaker in enumerate(eligible):
+        result[speaker] = 'validation' if index < valid else 'test' if index < valid + test else 'train'
+    return result
 
 
 def init(args):
@@ -123,7 +143,9 @@ def plan(args):
     for key in ('dataset_id', 'release', 'locale'):
         if receipt.get(key) != config['source'][key]:
             raise ValueError('Official source mismatch: ' + key)
-    for key in ('terms_accepted_at', 'access_verified_at', 'official_subset_route',
+    if not receipt.get('terms_accepted_at') and receipt.get('access_basis') != 'official_api_and_verified_range_cache':
+        raise ValueError('Missing terms/access basis; do not invent a terms acceptance timestamp')
+    for key in ('access_verified_at', 'official_subset_route',
                 'route_evidence', 'subset_origin_checksum'):
         if not receipt.get(key):
             raise ValueError('Access blocked: private receipt missing ' + key)
@@ -149,7 +171,10 @@ def plan(args):
         paths.append(path)
     prefix_exposure_path = ROOT / 'configs/surt_pilot/user-prefix-exposure-v1.json'
     prefix_exposure = read(prefix_exposure_path)
-    paths.append(prefix_exposure_path)
+    # CV27 source-access metadata inspection did not train/decode/evaluate a model.
+    # Its incomplete historical listing stays provenance, not automatic test contamination.
+    if prefix_exposure.get('model_or_quality_evaluation_exposure', True):
+        paths.append(prefix_exposure_path)
     exposed, missing = exposure(paths)
     snapshot = rows(args.metadata)
     if len(snapshot) > limits['metadata_rows']:
@@ -165,7 +190,7 @@ def plan(args):
                 speaker_hash=hashed('cv-client:' + client.strip())
                 if isinstance(client, str) and client.strip() else None,
                 original_sha256=row.get('original_sha256')))
-    dump(args.run / 'private/exposure-ledger.json', dict(
+    dump(args.run / 'private/exposure-ledger.json', dict(usage_class='source_access_metadata_only',
          dataset=config['source'], metadata_sha256=sha(args.metadata), metadata=jsonl_rows,
          policy='All metadata inspected for split decisions; all splits used for coverage are exposed. Preserve for subsequent migrations; no test-driven tuning.'))
     candidates, rejected = [], []
@@ -202,17 +227,28 @@ def plan(args):
                         reserved_bytes=reserve, duration_metadata_seconds=duration,
                         reserved_seconds=duration if duration is not None else limits['clip_seconds_max'],
                         metadata_row=index, provenance=config['source'])
-            # Conservative policy: exclude all known mini speakers/sources from EVERY split.
-            for key in exposed:
-                if item.get(key) in exposed[key]:
-                    raise ValueError('prior exposure: ' + key)
+            item['prior_model_exposure'] = any(item.get(key) in exposed[key] for key in exposed)
             candidates.append(item)
         except (KeyError, TypeError, ValueError) as error:
             reason = str(error)
         if reason:
             rejected.append(dict(metadata_row=index, reason=reason))
-    # Order-independent selection; a speaker is always assigned the same split.
-    candidates.sort(key=lambda r: (hashed(str(config['seed']) + r['source_id']), r['source_id']))
+    assignments = grouped_splits(candidates, config)
+    rejected.extend(dict(metadata_row=r['metadata_row'], reason='seeded speaker cap')
+                    for r in candidates if r['speaker_hash'] not in assignments)
+    candidates = [r for r in candidates if r['speaker_hash'] in assignments]
+    for item in candidates:
+        item['split'] = assignments[item['speaker_hash']]
+    # Round-robin seeded speaker groups prevents a small pool losing held-out splits
+    # merely because train clips reached a resource ceiling first.
+    buckets = {}
+    for speaker in assignments:
+        buckets[speaker] = sorted((r for r in candidates if r['speaker_hash'] == speaker),
+                                  key=lambda r: (hashed(str(config['seed']) + r['source_id']), r['source_id']))
+    speaker_order = sorted(assignments, key=lambda s: (
+        {'validation': 0, 'test': 1, 'train': 2}[assignments[s]], hashed(str(config['seed']) + s)))
+    candidates = [buckets[s][index] for index in range(config['limits']['clips_per_speaker'])
+                  for s in speaker_order if index < len(buckets[s])]
     selected, counts, speakers, seconds, size = [], Counter(), set(), 0, 0
     for item in candidates:
         reason = None
@@ -231,7 +267,6 @@ def plan(args):
         for key in seen:
             if item.get(key):
                 seen[key].add(item[key])
-        item['split'] = split_for(item['speaker_hash'], config)
         selected.append(item)
         counts[item['speaker_hash']] += 1
         speakers.add(item['speaker_hash'])
@@ -240,6 +275,9 @@ def plan(args):
     if any(sum(r['split'] == split for r in selected) < config['minimum_clips_per_split']
            for split in config['split_percent']):
         raise ValueError('Insufficient independent clips in a split; do not tune seed using test')
+    if any(len({r['speaker_hash'] for r in selected if r['split'] == split}) < config['minimum_speakers_per_split']
+           for split in config['split_percent']):
+        raise ValueError('Resource limits left fewer than two speakers in a split; no held-out speaker reassignment')
     for source, target in ((args.metadata, 'metadata.jsonl'), (args.receipt, 'access-receipt.json')):
         with (args.run / 'private' / target).open('xb') as out:
             out.write(source.read_bytes())
@@ -252,14 +290,17 @@ def plan(args):
         ledgers=[dict(path=str(p), sha256=sha(p)) for p in paths],
         exposure_sha256=sha(args.run / 'private/exposure-snapshot.json'),
         unmapped_exposure_rows=missing, speaker_mapping_evidence_present=bool(receipt.get('speaker_mapping_evidence')),
-        missing_user_prefix_exposure_rows=prefix_exposure['missing_exposure_rows'],
+        missing_user_prefix_exposure_rows=(prefix_exposure['missing_exposure_rows']
+            if prefix_exposure.get('model_or_quality_evaluation_exposure', True) else 0),
+        metadata_only_history_rows_unavailable=prefix_exposure['missing_exposure_rows'],
         exposure_history_evidence_present=bool(receipt.get('exposure_history_evidence')),
         reencoded_duplicate_review=bool(receipt.get('reencoded_duplicate_review_evidence')),
         frozen_before_augmentation=True, frozen_before_audio=True))
     dump(args.run / 'review/plan-summary.json', dict(clips=len(selected), speakers=len(speakers),
         splits=dict(Counter(r['split'] for r in selected)), reserved_seconds=seconds,
         reserved_bytes=size, exclusions=len(rejected), unmapped_exposure_rows=missing,
-        missing_user_prefix_exposure_rows=prefix_exposure['missing_exposure_rows'],
+        missing_user_prefix_exposure_rows=(prefix_exposure['missing_exposure_rows']
+            if prefix_exposure.get('model_or_quality_evaluation_exposure', True) else 0),
         selection_sha256=sha(args.run / 'private/selection.jsonl'), gate_2='OPEN'))
     print(f'انتخاب فریز شد: {len(selected)} کلیپ، {len(speakers)} گوینده؛ سقف رزرو {seconds:.0f} ثانیه و {size} بایت. صوت هنوز خوانده نشده است.')
 
@@ -294,6 +335,15 @@ def audio(args):
     private, config, lock = locked(args)
     limits = config['limits']
     selected = rows(private / 'selection.jsonl')
+    if args.audio_root == private / 'acquisition/clips':
+        acquisition = read(args.run / 'review/acquisition-summary.json')
+        if not acquisition.get('selected_audio_complete'):
+            raise ValueError('Bounded acquisition incomplete; preserve this attempt, do not refill splits')
+        received = {r['source_id']: r for r in rows(private / 'acquisition/acquired-clips.jsonl')}
+        if set(received) != {r['source_id'] for r in selected}:
+            raise ValueError('Acquired source set differs from frozen selection')
+        if any(sha(args.audio_root / name) != r['sha256'] for name, r in received.items()):
+            raise ValueError('Acquired MP3 hash changed before audio verification')
     # Check ALL input sizes before any audio read/copy. No archive extraction or network.
     total = 0
     for row in selected:
@@ -448,6 +498,14 @@ def finalize(args):
         blockers.append('Completeness of all prior inspection/exposure ledgers not established')
     if not lock['reencoded_duplicate_review']:
         blockers.append('Reencoded/trimmed duplicate exclusion lacks independent evidence')
+    if (args.run / 'review/acquisition-summary.json').is_file():
+        acquisition = read(args.run / 'review/acquisition-summary.json')
+        if not acquisition.get('selected_audio_complete'):
+            blockers.append('Frozen selected audio acquisition incomplete')
+        if not acquisition.get('prior_transfer_history_complete'):
+            blockers.append('Historical transfer total is only a documented lower bound')
+        if acquisition.get('received_transport_uncertain'):
+            blockers.append('A transport response violated the bounded Range contract')
     if list(args.run.glob('failure-*.json')):
         blockers.append('This run contains failures; preserve and review them')
     if (private / 'manifest-v1.jsonl').exists():

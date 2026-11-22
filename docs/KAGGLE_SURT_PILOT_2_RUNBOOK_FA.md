@@ -11,7 +11,7 @@
 می‌شود. بنابراین نتیجه فقط «02 ok» نیست. متن یا مشخصات صوت test روی notebook چاپ نمی‌شود.
 هر block یک سلول مستقل است؛ shellها با `%%bash` شروع می‌شوند. سلول ۲ب پایتون است
 تا Secret از API خود Kaggle گرفته شود و در shell یا notebook نوشته نشود. از run ID استفاده‌شده دوباره
-استفاده نکنید؛ نمونهٔ `pilot2-20261120-a` فقط وقتی مجاز است که هنوز وجود نداشته باشد.
+استفاده نکنید؛ نمونهٔ `pilot2-20261120-d` فقط وقتی مجاز است که هنوز وجود نداشته باشد.
 تمام cacheها، خروجی‌های موفق و شکست‌خورده حفظ شوند؛ هیچ reset/delete پیشنهاد نشده است.
 
 در session قبلی محیط و mini اصلی استفاده می‌شوند. در session تازه، wheelhouse خصوصی
@@ -22,13 +22,23 @@ restart قبلی را merge/overwrite نکنید. برای ledger سایر attem
 کاربر اکنون خروجی HTTP 200، Range با HTTP 206 و ۵۰۰۰ ردیف metadata از Kaggle
 ارائه کرده است؛ دسترسی واقعی از این شواهد پذیرفته است و کفایت subset هنوز جداست. یک کلید تازه در Kaggle Secrets با نام `Persian_ASR_SURT`
 بسازید و دسترسی notebook به همان Secret را فعال کنید؛ مقدار آن را داخل سلول ننویسید.
-تا رفع مانع subset، سلول‌های ۱، ۲، ۲ب، ۳ و ۷ قابل اجرا هستند. سلول ۴ با template خالی عمداً
-متوقف می‌شود: subset رسمی زیر سقف و receipt واقعی لازم است. برای رفع این خطا کل corpus
-را دانلود نکنید؛ از CV22 جایگزین هم استفاده نکنید. endpoint sample رسمی هنوز برای فارسی
-تأیید نشده است. در صورت ارائهٔ مسیر رسمی محدود، metadata و صوت همان subset باید روی
-Kaggle و در سقف config فراهم شوند. ابزار فقط API کنترلی را probe می‌کند و **هیچ URL صوتی را دریافت نمی‌کند**؛
-سقف import را قبل از خواندن صوت اعمال می‌کند، اما دریافت بیرون این ابزار را اندازه نمی‌گیرد.
-پس دریافت اولیه نیز باید مستقلاً مدرک سقف ۲۵۶MiB داشته باشد.
+دریافت کامل کنار گذاشته شده است. مسیر جدید سلول ۴ به sample منتشرشده وابسته نیست:
+با Rangeهای محدود، حداکثر ۵۰۰۰ ردیف ابتدای `train.tsv` رسمی را می‌خواند، انتخاب با seed
+ثابت و split گوینده را فریز می‌کند، سپس فقط MP3های همان انتخاب را در ادامهٔ archive
+جست‌وجو و کپی می‌کند. برای سه split دوگوینده‌ای حداقل شش گوینده لازم است؛ اگر همان
+pool چهارنفرهٔ قبلی به دست آید، انتخاب متوقف می‌شود. این مسیر هنوز روی Kaggle اجرا نشده است و ممکن است صوت‌های منتخب
+پیش از رسیدن به سقف دریافت در دسترس قرار نگیرند؛ در آن صورت توقف و gate باز است.
+
+سلول ۲ب برای عیب‌یابی دسترسی اختیاری است. برای دریافت داده، سلول‌های ۱، ۲، ۳ و ۴ را
+با SHA تازه و Run ID تازه اجرا کنید؛ نیازی به تکرار probe یا sample نیست. سلول ۴ در صورت
+نیاز به بلوک تازه فقط یک بار URL می‌گیرد، retry ندارد و در 429 متوقف می‌شود. run و cache
+قبلی حفظ شوند. انتخاب‌ها پس از مشاهدهٔ test یا کمبود صوت با seed دیگر جایگزین نمی‌شوند.
+
+پروفایل دریافت محدود v2 بر اساس کد ۱۶MiB کاربر ثبت شده: سقف prefix تا رسیدن به metadata
+۱۶MiB است؛ فایل metadata نگهداری‌شده حداکثر ۸MiB/۵۰۰۰ ردیف، و سقف تجمعی رزرو انتقال
+archive برابر ۲۵۶MiB است. انتقال‌های ردشده/تکراری و حداقل ۹٬۶۹۹٬۳۲۹ بایت گزارش‌شدهٔ قبلی
+در ledger باقی می‌مانند. تاریخچهٔ کامل گذشته معلوم نیست و این محدودیت در gate ثبت می‌شود.
+مجموعهٔ انتخاب‌شده از یک prefix محدود است؛ ادعای نمونهٔ تصادفی از کل CV27 نداریم.
 
 ## سلول ۱ — checkout دقیق و Run ID تازه
 
@@ -39,7 +49,7 @@ Kaggle و در سقف config فراهم شوند. ابزار فقط API کنتر
 %%bash
 set -euo pipefail
 PILOT=/kaggle/working/surt-pilot-2
-RUN_ID=pilot2-20261120-a
+RUN_ID=pilot2-20261120-d
 PROJECT_COMMIT=PASTE_FULL_PUSHED_COMMIT_SHA_HERE
 [[ "$RUN_ID" =~ ^[A-Za-z0-9_-]+$ ]]
 [[ "$PROJECT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
@@ -203,7 +213,8 @@ filename/size/checksum پاسخ تازه با metadata آرشیوِ شواهد �
 خواندن prefix در کد ارسالی کاربر، امکان مشاهدهٔ metadata را نشان داد، اما ۹٫۲۵MiB انتقال
 و فقط ۴ گوینده گزارش کرد؛ هنوز دریافت مطابق سقف metadata و صوت منتخب ثابت نیست.
 آن کد را جای سلول ۴ قرار ندهید. فایل کامل ۵۰۰۰ردیفی یا ledger خصوصی همان آزمایش را
-برای حفظ exposure نگه دارید؛ ۴۹۹۷ ردیف در پیوست شناسه ندارند و gate باز می‌ماند.
+برای حفظ provenance نگه دارید؛ ۴۹۹۷ ردیف در پیوست شناسه ندارند. این بررسی صرفاً
+metadata دسترسی منبع بود، نه مصرف مدل/کیفیت test؛ این کمبود به‌تنهایی دلیل حذف کل pool نیست.
 [جزئیات ممیزی و کنترل‌های لازم برای Range](SURT_PILOT_DATA_CONTRACT_FA.md).
 
 اگر probe موفق شد، مسیر و SHA256 گزارش و زمان آن را در `account_access_evidence` و
@@ -236,15 +247,14 @@ with (Path(sys.argv[1]) / 'private/restored-mini.json').open('x') as f:
 print('mini پذیرفته‌شده با hashهای قبلی در مسیر canonical معتبر است؛ مراحل قبلی اجرا نشدند.')
 PYCODE
 cd "$PROJECT"
-python -m unittest discover -s tests -p test_surt_pilot.py -v
+python -m unittest discover -s tests -p 'test_surt_pilot*.py' -v
 python - "$RUN" <<'PYCODE'
 import hashlib, json, subprocess, sys
 from pathlib import Path
 run=Path(sys.argv[1])
-test=Path('tests/test_surt_pilot.py')
+tests=sorted(Path('tests').glob('test_surt_pilot*.py'))
 with (run/'tests-passed.json').open('x') as f:
-    json.dump(dict(status='passed', suite=str(test),
-        suite_sha256=hashlib.sha256(test.read_bytes()).hexdigest(),
+    json.dump(dict(status='passed', suites={str(test): hashlib.sha256(test.read_bytes()).hexdigest() for test in tests},
         project_commit=subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip(),
         scope='contract unit tests only; not real CV27 or ASR quality evidence'), f, indent=2)
 print('mini بازیابی/تأیید شد و تست‌های قرارداد متن، split، حذف exposure، سقف و قفل hash پاس شدند؛ شواهد CV27 هنوز لازم است.')
@@ -256,36 +266,65 @@ PYCODE
 وزن یا feature را برای محاسبه load نمی‌کند؛ فایل‌ها فقط hash/بازیابی می‌شوند. شکست به
 معنی لزوم اجرای دوبارهٔ 1A/1B نیست. receipt و metadata هنوز لازم نیستند.
 
-## سلول ۴ — دریافت محدودِ تأییدشده، metadata و split ثابت
+## سلول ۴ — metadata واقعی، انتخاب تصادفی ثابت و دریافت محدود صوت
 
-```bash
-%%bash
-set -euo pipefail
-PILOT=/kaggle/working/surt-pilot-2
-RUN="$(cat "$PILOT/active-run.txt")"
-[[ "$RUN" == "$PILOT"/runs/* ]]
-test -d "$RUN/logs"
-LOG="$RUN/logs/cell-04-$(date -u +%Y%m%dT%H%M%S)-$$.log"
-echo "کار: اعتبارسنجی دسترسی subset رسمی و فریز انتخاب پیش از صوت؛ log: $LOG"
-trap 'status=$?; if [ "$status" -eq 0 ]; then tail -n 1 "$LOG"; echo "لاگ کامل: $LOG"; else echo "خطا ($status)؛ run و cache حفظ شدند"; tail -n 25 "$LOG"; fi; exit "$status"' EXIT
-(
-set -euo pipefail
-source /kaggle/working/English-Streaming-ASR/scripts/surt_pilot/env.sh
-# Fill only AFTER an official bounded route and its terms have been verified.
-# No full-archive download/extraction; no unofficial replacement.
-METADATA=/kaggle/input/REPLACE_PRIVATE_OFFICIAL_SUBSET/metadata.jsonl
-RECEIPT=/kaggle/input/REPLACE_PRIVATE_OFFICIAL_SUBSET/access-receipt.json
-EXTRA_LEDGERS=/kaggle/input/REPLACE_PRIVATE_PRIOR_LEDGERS
-python "$PROJECT/scripts/surt_pilot/pipeline.py" plan "$RUN" \
-  --metadata "$METADATA" --receipt "$RECEIPT" --ledgers "$EXTRA_LEDGERS"
-) > "$LOG" 2>&1
+این سلول **پایتون** است. هیچ `REPLACE...` یا فایل metadata/receipt دست‌ساز لازم نیست.
+خود runner از منبع رسمی metadata و receipt واقعی می‌سازد و قبل از کپی MP3ها plan را
+فریز می‌کند. `EXTRA_LEDGERS` فقط در صورت داشتن سوابق اضافی واقعی مقدار می‌گیرد؛ mini
+بازیابی‌شده خودکار بررسی می‌شود. Secret همان `Persian_ASR_SURT` است.
+
+```python
+from pathlib import Path
+import os
+import subprocess
+import sys
+import time
+from kaggle_secrets import UserSecretsClient
+
+pilot = Path('/kaggle/working/surt-pilot-2')
+run = Path((pilot / 'active-run.txt').read_text().strip())
+if run.parent != pilot / 'runs' or not (run / 'logs').is_dir():
+    raise RuntimeError('ابتدا سلول ۱ را با SHA تازه و Run ID تازه اجرا کنید')
+EXTRA_LEDGERS = ''
+command = [sys.executable,
+    '/kaggle/working/English-Streaming-ASR/scripts/surt_pilot/acquire.py', str(run)]
+if EXTRA_LEDGERS:
+    command += ['--ledgers', EXTRA_LEDGERS]
+log_path = run / 'logs' / f'cell-04-acquire-{time.time_ns()}.log'
+print(f'کار: metadata رسمی، split ثابت و دریافت محدود صوت؛ log: {log_path}')
+try:
+    secret = UserSecretsClient().get_secret('Persian_ASR_SURT')
+except Exception:
+    raise RuntimeError('دسترسی notebook به Secret Persian_ASR_SURT را فعال کنید') from None
+child_env = dict(os.environ)
+child_env['MDC_API_KEY'] = secret
+try:
+    with log_path.open('x') as log:
+        completed = subprocess.run(command, env=child_env, stdout=log, stderr=subprocess.STDOUT)
+finally:
+    child_env.pop('MDC_API_KEY', None)
+    del secret
+print('\n'.join(log_path.read_text().splitlines()[-8:]))
+if completed.returncode:
+    raise RuntimeError(f'دریافت محدود کامل نشد؛ exit={completed.returncode}؛ run و cache را حفظ و سلول ۷ را اجرا کنید')
 ```
 
-`EXTRA_LEDGERS` باید همهٔ inspection/exposure/selectionهای attemptهای دیگر را شامل شود؛
-اگر هیچ‌کدام موجود نیست، یک پوشهٔ خالی واقعی بدهید. این نسخه تنها mini ذخیره‌شده را pin
-کرده است؛ کامل‌بودن تاریخچه باید بازبینی شود. receipt template در configs راهنمای فیلدهاست؛
-آن را با مقدار ساختگی پر نکنید. نبود مسیر رسمی/metadata معتبر اینجا مانع است. پس از شکست
-سلول ۷ را اجرا کنید. انتخاب با seed جدید برای بهترشدن نتیجهٔ test ممنوع است.
+خروجی‌ها زیر `private/acquisition/` ساخته می‌شوند: metadata، ردیف‌های خام منبع، receipt،
+ledger بررسی‌ها و `clips/` برای MP3های انتخاب ثابت. گزارش بدون شناسه/متن در
+`review/acquisition-summary.json` است. `selection.jsonl` و قفل آن پیش از کپی صوت ساخته
+می‌شوند. نبود گویندهٔ مستقل، نرسیدن به فایل‌های منتخب، 429، پاسخ Range نامعتبر یا رسیدن
+به سقف، توقف واقعی است؛ انتخاب را با فایل‌های راحت‌تر یا seed دیگر پر نکنید.
+
+Rangeها با `stream=True` و بدون redirect یا header Authorization روی storage دریافت
+می‌شوند؛ پیش از خواندن body، status=206، ابتدا/انتهای range، اندازهٔ کل، Content-Length
+و encoding کنترل می‌شوند. cache و ledger با hash و قفل نوشتن در مسیر زیر می‌مانند:
+`/kaggle/working/surt-pilot-2/acquisition-cache/`.
+در session تازه این پوشه را هم خصوصی و با حفظ ledger بازیابی کنید؛ حذفش برای دورزدن
+بودجه مجاز نیست. رزرو درخواست ناموفق نیز بازپرداخت خودکار نمی‌شود؛ مقدار رزرو و مقدار
+بدنهٔ واقعاً خوانده‌شده جدا هستند. هیچ صوتی در این سلول decode یا برای آموزش مصرف نمی‌شود.
+
+**سلول ۵ را فقط پس از موفقیت کامل سلول ۴ اجرا کنید.** در شکست، سلول ۷ را برای حفظ
+شواهد اجرا کنید؛ full download، ساخت mixture و آموزش راه رفع خطا نیستند.
 
 ## سلول ۵ — بررسی صوت همان انتخاب، بدون پرکردن جای حذف‌ها
 
@@ -302,7 +341,7 @@ trap 'status=$?; if [ "$status" -eq 0 ]; then tail -n 1 "$LOG"; echo "لاگ ک�
 (
 set -euo pipefail
 source /kaggle/working/English-Streaming-ASR/scripts/surt_pilot/env.sh
-AUDIO_ROOT=/kaggle/input/REPLACE_PRIVATE_OFFICIAL_SUBSET/clips
+AUDIO_ROOT="$RUN/private/acquisition/clips"
 python "$PROJECT/scripts/surt_pilot/pipeline.py" audio "$RUN" --audio-root "$AUDIO_ROOT"
 ) > "$LOG" 2>&1
 ```

@@ -19,5 +19,7 @@
   ],
   "source_id_hash_scheme": "sha256(utf8(original_source_basename))",
   "history_complete": false,
-  "reason": "The pasted output shows only three rows; preserve/export the full 5000-row inspection ledger privately before claiming final-test independence."
+  "reason": "Source-access troubleshooting loaded metadata; no CV27 audio, model updates or test-quality evaluation were shown. Preserve provenance; do not treat all 5000 metadata rows as contaminated model test examples.",
+  "usage_class": "source_access_metadata_only",
+  "model_or_quality_evaluation_exposure": false
 }

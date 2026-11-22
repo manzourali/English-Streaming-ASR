@@ -10,11 +10,12 @@
     "access_verified": true,
     "subset_route_verified": false,
     "whole_archive_allowed": false,
-    "network_download_enabled": false,
+    "network_download_enabled": true,
     "user_reported_api_access": true,
     "access_status": "Accepted user-provided Kaggle stdout: HTTP 200 download, 206 one-byte Range and first 5000 train.tsv rows. Local reproduction not performed; bounded audio subset remains unverified.",
     "access_evidence": "configs/surt_pilot/user-access-evidence-v1.json",
-    "prefix_metadata_access_verified_from_user_evidence": true
+    "prefix_metadata_access_verified_from_user_evidence": true,
+    "bounded_range_acquisition_enabled": true
   },
   "limits": {
     "clips": 360,
@@ -77,11 +78,24 @@
     "authenticated_request_body": "none"
   },
   "prefix_inspection": {
-    "enabled": false,
-    "candidate_only": true,
-    "metadata_network_cap_bytes": 8388608,
+    "enabled": true,
+    "metadata_prefix_bytes": 16777216,
+    "metadata_retained_bytes": 8388608,
+    "archive_transport_cap_bytes": 268435456,
+    "range_block_bytes": 262144,
+    "uncompressed_scan_cap_bytes": 2147483648,
+    "wall_seconds": 900,
     "prior_archive_body_bytes_minimum": 9699329,
     "prior_transport_history_complete": false,
-    "reason": "The user demonstrated sequential metadata access using 9699328 archive payload bytes. A metadata acquisition route under the unchanged 8MiB cap and selected-audio access under the pilot cap remain unproven; no automatic prefix downloader is enabled."
-  }
+    "cache_root": "/kaggle/working/surt-pilot-2/acquisition-cache",
+    "rationale": "User reauthorized bounded acquisition using the 16MiB prefix code; retained metadata remains 8MiB/5000 rows. Global archive transfer reservations remain 256MiB including known previous transfer. No full download."
+  },
+  "profile_revision": "bounded-random-pilot-v2",
+  "selection_policy": {
+    "name": "seeded-speaker-groups-v2",
+    "scope": "hash-random selection within first 5000 official train.tsv rows, not uniform across the full corpus",
+    "prior_exposure": "known mini speakers/sources forced to train; never validation/test",
+    "metadata_only_cv27_inspection": "recorded as provenance, not model/training/test-quality exposure"
+  },
+  "minimum_speakers_per_split": 2
 }

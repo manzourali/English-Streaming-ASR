@@ -211,7 +211,7 @@ class PlanTests(unittest.TestCase):
         selected = pilot.rows(self.run / 'private/selection.jsonl')
         self.assertLessEqual(len(selected), 12)
         self.assertLessEqual(sum(r['reserved_bytes'] for r in selected), 1200)
-        self.assertNotIn('exposed.mp3', [r['source_id'] for r in selected])
+        self.assertTrue(all(r['split'] == 'train' for r in selected if r['prior_model_exposure']))
         pilot.assert_disjoint(selected)
         pilot.locked(self.args)
         with (self.run / 'private/selection.jsonl').open('a') as stream:
@@ -219,7 +219,7 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Frozen artifact changed'):
             pilot.locked(self.args)
 
-    def test_user_prefix_source_hash_is_excluded_without_plaintext_identifier(self):
+    def test_known_model_source_hash_cannot_enter_held_out(self):
         first = pilot.rows(self.metadata)[0]
         target = self.root / 'configs/surt_pilot/user-prefix-exposure-v1.json'
         target.write_text(json.dumps(dict(metadata=[dict(
@@ -228,9 +228,19 @@ class PlanTests(unittest.TestCase):
         with patch.object(pilot, 'ROOT', self.root):
             pilot.plan(self.args)
         selected = pilot.rows(self.run / 'private/selection.jsonl')
-        self.assertNotIn(first['path'], {row['source_id'] for row in selected})
+        self.assertTrue(all(row['split'] == 'train' for row in selected if row['source_id'] == first['path']))
         lock = pilot.read(self.run / 'private/plan-lock.json')
         self.assertEqual(lock['missing_user_prefix_exposure_rows'], 4997)
+
+    def test_metadata_only_inspection_is_not_model_exposure(self):
+        target = self.root / 'configs/surt_pilot/user-prefix-exposure-v1.json'
+        target.write_text(json.dumps(dict(metadata=[], missing_exposure_rows=4997,
+                                         model_or_quality_evaluation_exposure=False)))
+        with patch.object(pilot, 'ROOT', self.root):
+            pilot.plan(self.args)
+        lock = pilot.read(self.run / 'private/plan-lock.json')
+        self.assertEqual(lock['missing_user_prefix_exposure_rows'], 0)
+        self.assertEqual(lock['metadata_only_history_rows_unavailable'], 4997)
 
     def test_missing_access_stops_before_selection(self):
         receipt = pilot.read(self.receipt)

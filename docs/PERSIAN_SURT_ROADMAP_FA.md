@@ -22,7 +22,8 @@ PI-WER mini برابر ۱۰۰٪ و پوشش tokenizer روی held-out ناقص �
 مرحلهٔ ۲ در ۲۰۲۶-۱۱-۲۰ با دستور کاربر برای آماده‌سازی محدود آغاز شد؛ ابزار محلی،
 config و [runbook مستقل](KAGGLE_SURT_PILOT_2_RUNBOOK_FA.md) آماده‌اند. **gate باز است**:
 شواهد کاربر HTTP 200، Range با 206 و prefix شامل ۵۰۰۰ ردیف/۴ گوینده را نشان می‌دهند؛
-انتقال گزارش‌شدهٔ metadata از سقف ۸MiB بیشتر و ledger آن ناقص است. probe مخزن آماده است؛
+مسیر محدود v2 با prefix حداکثر ۱۶MiB و snapshot هشت MiB/۵۰۰۰ ردیف آماده است؛
+دریافت کامل کنار گذاشته شده، انتخاب تصادفی فقط در pool قابل مشاهده است و runner جدید اجرا نشده؛
 subset رسمی زیر سقف، دادهٔ CV27، اثبات استقلال و تست‌های Kaggle هنوز فراهم نیستند.
 [قرارداد داده و موانع](SURT_PILOT_DATA_CONTRACT_FA.md). [runbook 1C-B](KAGGLE_SURT_STREAMING_1CB_RUNBOOK_FA.md)
 و [قرارداد state/context/EOF](SURT_1CB_STATE_CONTRACT.md) برای بازتولید حفظ شده‌اند.

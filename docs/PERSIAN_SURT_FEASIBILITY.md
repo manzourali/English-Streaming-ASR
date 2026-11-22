@@ -134,24 +134,18 @@ frozen speaker/source-disjoint splits, text policy and tokenizer readiness.
 [source/access and data contract](SURT_PILOT_DATA_CONTRACT_FA.md). Local tooling,
 versioned schema/config/text policy, exposure inventory and Kaggle-only tests
 are written; no repository tests or pilot audio/tokenizer processing have run.
-User-provided Kaggle access/metadata probes are now reviewed as limited evidence. The official
-10.46GB archive is not an authorized acquisition route under the 256MiB pilot
-cap; a suitable official subset route and its metadata remain unverified.
-The user supplied Kaggle stdout showing HTTP 200 link issuance, HTTP 206 for a
-one-byte Range, and 5000 train.tsv rows after 9,699,328 reported archive bytes,
-with four speakers. The sanitized evidence summary and attachment hash are in
-`configs/surt_pilot/user-access-evidence-v1.json`; this was not reproduced locally.
-HEAD returned 403 while ranged GET succeeded, so HEAD success is not required.
-Account and prefix-metadata access are evidenced; selected audio access is not.
-The reported metadata-directed transfer exceeds the unchanged 8MiB metadata cap.
-The full TSV is 9,403,215 bytes, but the size of the parsed 5000-row portion was
-not reported. Sequential gzip traversal does not establish random clip access.
-Only three exposure identifiers were supplied; 4997 inspected rows are missing
-from the available ledger. Known hashes are excluded by plan; history remains
-incomplete and finalize keeps the gate open. No automatic prefix downloader is
-enabled and no sample endpoint result was supplied. The bounded-access probe
-now sanitizes the observed U+200D credential artifact and compares API archive
-identity with the reviewed metadata, without claiming a computed archive hash.
+User-provided Kaggle access/metadata probes are now reviewed as limited evidence. Full-corpus download is explicitly abandoned. A bounded Range acquisition runner
+is now prepared, based on the user's successful 16MiB metadata-prefix approach:
+16MiB prefix discovery, 8MiB/5000-row retained metadata, 256MiB persistent archive
+transport reservations including known prior traffic, then only frozen selected
+MP3s. It has not been executed. Sequential gzip may require too much transfer
+to reach selected audio; that is an explicit stop, not permission to fetch all.
+Sampling is seeded within a bounded prefix pool, not uniform over CV27.
+Known mini model exposures can remain in train but are excluded from held-out
+speaker groups. CV27 metadata-only access inspection is retained as provenance
+and no longer mistaken for model/test-quality exposure; its missing historic
+rows do not automatically contaminate every current test candidate. The actual
+mini-to-CV27 overlap and reencoded-duplicate checks remain required evidence.
 Saved mini ledgers contain 600 source IDs, 183 speaker hashes and 9 audio hashes;
 actual CV27 overlap cannot be checked without data. Cross-release speaker
 continuity and reencoded duplicate exclusion also need independent evidence.

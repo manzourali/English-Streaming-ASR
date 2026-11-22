@@ -53,11 +53,13 @@ def identity_matches(details, evidence):
 
 
 class Probe:
-    def __init__(self, key, limits, session=None):
+    def __init__(self, key, limits, session=None, retain_download_url=False):
         self.key = key
         self.limits = limits
         self.received = 0
         self.requests = 0
+        self.retain_download_url = retain_download_url
+        self.download_url = None  # Acquisition-only, memory-only; never in reports.
         if session is None:
             # Control-plane requests run in the Kaggle notebook's host Python,
             # matching the user's successful requests.post, without changing the
@@ -71,6 +73,8 @@ class Probe:
 
     def close(self):
         self.session.close()
+        self.download_url = None
+        self.key = None
 
     def call(self, endpoint, authenticated=False):
         if self.requests >= self.limits['requests']:
@@ -93,6 +97,9 @@ class Probe:
                             response_kind=('json' if 'json' in content_type else
                                            'html' if 'html' in content_type else 'other'),
                             web_challenge=response.headers.get('cf-mitigated', '').lower() == 'challenge')
+                retry_after = response.headers.get('Retry-After', '')
+                if retry_after.isdigit():
+                    info['retry_after_seconds'] = int(retry_after)
                 # Do not consume or expose arbitrary error bodies.
                 if response.status_code != 200:
                     return info
@@ -103,6 +110,10 @@ class Probe:
                         payload = json.loads(b''.join(blocks))
                         if not isinstance(payload, dict):
                             raise ValueError('Expected JSON object')
+                        if self.retain_download_url and endpoint.endswith('/download'):
+                            url = payload.get('downloadUrl')
+                            if isinstance(url, str) and url.startswith('https://'):
+                                self.download_url = url
                         return dict(info, **safe_details(payload))
                     blocks.append(block)
                     remaining -= len(block)
