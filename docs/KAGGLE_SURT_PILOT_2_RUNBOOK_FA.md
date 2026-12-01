@@ -1,6 +1,6 @@
 # راهنمای مستقل Kaggle: داده و سیاست نوشتار پایلوت فارسی، مرحلهٔ ۲
 
-به‌روزرسانی ۲۰۲۶-۱۲-۰۱، پروفایل v3. پیاده‌سازی محلی؛ **هیچ تست یا پردازش صوت اجرا نشده و gate باز است.**
+به‌روزرسانی ۲۰۲۶-۱۲-۰۱، بازیابی v4 از cache. پیاده‌سازی محلی؛ **هیچ تست یا پردازش صوت اجرا نشده و gate باز است.**
 [قرارداد داده، موانع دسترسی و تفسیر گزارش‌ها](SURT_PILOT_DATA_CONTRACT_FA.md) جزء این راهنماست.
 اجرا فقط روی Kaggle است؛ GPU برای این مرحله لازم نیست. مراحل قبلی دوباره اجرا نمی‌شوند.
 این runbook آموزش، feature یا مخلوط نمی‌سازد. کاربر commit/push می‌کند؛ SHA تازه هنوز
@@ -11,7 +11,7 @@
 می‌شود. بنابراین نتیجه فقط «02 ok» نیست. متن یا مشخصات صوت test روی notebook چاپ نمی‌شود.
 هر block یک سلول مستقل است؛ shellها با `%%bash` شروع می‌شوند. سلول ۲ب پایتون است
 تا Secret از API خود Kaggle گرفته شود و در shell یا notebook نوشته نشود. از run ID استفاده‌شده دوباره
-استفاده نکنید؛ نمونهٔ `pilot2-20261201-c` فقط وقتی مجاز است که هنوز وجود نداشته باشد.
+استفاده نکنید؛ نمونهٔ `pilot2-20261201-e` فقط وقتی مجاز است که هنوز وجود نداشته باشد.
 تمام cacheها، خروجی‌های موفق و شکست‌خورده حفظ شوند؛ هیچ reset/delete پیشنهاد نشده است.
 
 در session قبلی محیط و mini اصلی استفاده می‌شوند. در session تازه، wheelhouse خصوصی
@@ -23,7 +23,10 @@ restart قبلی را merge/overwrite نکنید. برای ledger سایر attem
 ارائه کرده است؛ دسترسی واقعی از این شواهد پذیرفته است و کفایت subset هنوز جداست.
 Secret موجود با نام `Persian_ASR_SURT` کافی است؛ دسترسی notebook به آن فعال بماند و
 مقدارش داخل سلول نوشته نشود. برای این اصلاح نیازی به ساخت Secret تازه نیست.
-دریافت کامل کنار گذاشته شده است. مسیر جدید سلول ۴ به sample منتشرشده وابسته نیست:
+**وضعیت فعلی v4:** اجرای d به سقف تجمعی رسید؛ سلول ۴ اکنون فقط cache موجود را می‌خواند،
+از فایل‌های کاملِ در دسترس pool تازه می‌سازد و بعد split را فریز می‌کند. هیچ دانلود یا
+درخواست URL جدیدی ندارد. توضیحات v2/v3 زیر سابقهٔ رسیدن به این وضعیت‌اند؛ مسیر جاری
+سلول ۴ بخش cache-only است. دریافت کامل کنار گذاشته شده است. مسیر جدید سلول ۴ به sample منتشرشده وابسته نیست:
 نسخهٔ v2 در اجرای `pilot2-20261201-b` با ۵۰۰۰ ردیف و چهار گوینده متوقف شد. انتخاب
 ۵۰۰۰ ردیف اول، تنوع گوینده را تضمین نمی‌کرد؛ تکرار همان نسخه/seed این مشکل را حل نمی‌کند.
 نسخهٔ v3 کل فایل کوچک metadata یعنی `train.tsv` را فقط در سقف مشخص بررسی می‌کند و
@@ -57,7 +60,7 @@ Secret موجود با نام `Persian_ASR_SURT` کافی است؛ دسترسی 
 %%bash
 set -euo pipefail
 PILOT=/kaggle/working/surt-pilot-2
-RUN_ID=pilot2-20261201-c
+RUN_ID=pilot2-20261201-e
 PROJECT_COMMIT=PASTE_FULL_PUSHED_COMMIT_SHA_HERE
 [[ "$RUN_ID" =~ ^[A-Za-z0-9_-]+$ ]]
 [[ "$PROJECT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
@@ -274,21 +277,24 @@ PYCODE
 وزن یا feature را برای محاسبه load نمی‌کند؛ فایل‌ها فقط hash/بازیابی می‌شوند. شکست به
 معنی لزوم اجرای دوبارهٔ 1A/1B نیست. receipt و metadata هنوز لازم نیستند.
 
-## سلول ۴ — metadata واقعی، انتخاب تصادفی ثابت و دریافت محدود صوت
+## سلول ۴ — انتخاب تازه از فایل‌های کامل موجود در cache، بدون شبکه
 
-این سلول **پایتون** است. هیچ `REPLACE...` یا فایل metadata/receipt دست‌ساز لازم نیست.
-خود runner کل `train.tsv` را در سقف‌های v3 بررسی می‌کند، metadata متوازن و receipt
-واقعی می‌سازد و قبل از کپی MP3ها plan را
-فریز می‌کند. `EXTRA_LEDGERS` فقط در صورت داشتن سوابق اضافی واقعی مقدار می‌گیرد؛ mini
-بازیابی‌شده خودکار بررسی می‌شود. Secret همان `Persian_ASR_SURT` است.
+اصلاح v4 پس از توقف `pilot2-20261201-d`: سقف تجمعی ۲۵۶MiB پر شده است؛ اینجا
+درخواست API/storage تازه، افزایش سقف یا پاک‌کردن ledger نداریم. ابتدا همهٔ اعضای کامل
+موجود در cache که در pool metadata قرار دارند، فقط با خواندن بایت و hash فهرست می‌شوند.
+سپس در **Run ID تازه** انتخاب و split فریز و فقط فایل‌های منتخب از cache کپی می‌شوند.
+هیچ صوتی قبل از split decode/شنیده/برای مدل مصرف نمی‌شود. انتخاب قبلی ۱۲۸تایی و هفت
+فایل آن دست‌نخورده می‌مانند؛ این کار کم‌کردن test قبلی به هفت فایل نیست.
+
+این انتخاب به موجودبودن فایل در prefix وابسته است و نمونهٔ یکنواخت corpus نیست. حداقل
+دو گوینده در هر split و حذف برخوردهای mini از held-out حفظ می‌شوند؛ اگر cache کافی
+نباشد، توقف می‌شود. در این سلول Secret لازم نیست. نسخهٔ جدید هنوز روی Kaggle اجرا نشده است.
 
 ```python
 from pathlib import Path
-import os
 import subprocess
 import sys
 import time
-from kaggle_secrets import UserSecretsClient
 
 pilot = Path('/kaggle/working/surt-pilot-2')
 run = Path((pilot / 'active-run.txt').read_text().strip())
@@ -296,50 +302,43 @@ if run.parent != pilot / 'runs' or not (run / 'logs').is_dir():
     raise RuntimeError('ابتدا سلول ۱ را با SHA تازه و Run ID تازه اجرا کنید')
 EXTRA_LEDGERS = ''
 command = [sys.executable,
-    '/kaggle/working/English-Streaming-ASR/scripts/surt_pilot/acquire.py', str(run)]
+    '/kaggle/working/English-Streaming-ASR/scripts/surt_pilot/cache_subset.py', str(run)]
 if EXTRA_LEDGERS:
     command += ['--ledgers', EXTRA_LEDGERS]
 log_path = run / 'logs' / f'cell-04-acquire-{time.time_ns()}.log'
-print(f'کار: metadata رسمی، split ثابت و دریافت محدود صوت؛ log: {log_path}')
-try:
-    secret = UserSecretsClient().get_secret('Persian_ASR_SURT')
-except Exception:
-    raise RuntimeError('دسترسی notebook به Secret Persian_ASR_SURT را فعال کنید') from None
-child_env = dict(os.environ)
-child_env['MDC_API_KEY'] = secret
-try:
-    with log_path.open('x') as log:
-        completed = subprocess.run(command, env=child_env, stdout=log, stderr=subprocess.STDOUT)
-finally:
-    child_env.pop('MDC_API_KEY', None)
-    del secret
+print(f'کار: فهرست cache موجود، split تازه و کپی بدون دانلود؛ log: {log_path}')
+with log_path.open('x') as log:
+    completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
 print('\n'.join(log_path.read_text().splitlines()[-8:]))
 if completed.returncode:
     raise RuntimeError(f'دریافت محدود کامل نشد؛ exit={completed.returncode}؛ run و cache را حفظ و سلول ۷ را اجرا کنید')
 ```
 
-خروجی‌ها زیر `private/acquisition/` ساخته می‌شوند: metadata، ردیف‌های خام منتخب،
+فیلتر availability پیش از plan، در `available-metadata.jsonl` ثبت می‌شود. فایل ناقص در
+انتهای prefix واجد شرایط نیست. مقدار `cache_ledger_unchanged` باید true و دریافت شبکه
+و درخواست‌های API/storage همگی صفر باشند.
+
+خروجی‌ها زیر `private/acquisition/` ساخته می‌شوند: pool منبع، فهرست کلیپ‌های کامل موجود، metadata منتخب، ردیف‌های خام منتخب،
 `metadata-sampling.json` شامل count/hash کل TSV و روش انتخاب، receipt،
 ledger بررسی‌ها و `clips/` برای MP3های انتخاب ثابت. گزارش بدون شناسه/متن در
 `review/acquisition-summary.json` است. `selection.jsonl` و قفل آن پیش از کپی صوت ساخته
-می‌شوند. نبود گویندهٔ مستقل، نرسیدن به فایل‌های منتخب، 429، پاسخ Range نامعتبر یا رسیدن
-به سقف، توقف واقعی است؛ انتخاب را با فایل‌های راحت‌تر یا seed دیگر پر نکنید.
+می‌شوند. نبود گویندهٔ مستقل یا cache ناقص/ناسازگار توقف واقعی است؛ پس از فریز،
+انتخاب را با فایل دیگر یا seed تازه پر نکنید.
 
-Rangeها با `stream=True` و بدون redirect یا header Authorization روی storage دریافت
-می‌شوند؛ پیش از خواندن body، status=206، ابتدا/انتهای range، اندازهٔ کل، Content-Length
-و encoding کنترل می‌شوند. cache و ledger با hash و قفل نوشتن در مسیر زیر می‌مانند:
+بلوک‌های cache در اجرای قبلی با کنترل Range دریافت شده‌اند؛ اکنون فقط اندازه و hash
+آن‌ها دوباره بررسی می‌شود و هیچ GET/POST تازه نداریم. cache و ledger در مسیر زیر می‌مانند:
 `/kaggle/working/surt-pilot-2/acquisition-cache/`.
 در session تازه این پوشه را هم خصوصی و با حفظ ledger بازیابی کنید؛ حذفش برای دورزدن
 بودجه مجاز نیست. رزرو درخواست ناموفق نیز بازپرداخت خودکار نمی‌شود؛ مقدار رزرو و مقدار
 بدنهٔ واقعاً خوانده‌شده جدا هستند. هیچ صوتی در این سلول decode یا برای آموزش مصرف نمی‌شود.
 
-برای خطای چهارگوینده‌ای اجرای قبل، ابتدا سلول ۷ را روی run قبلی برای حفظ شواهد اجرا
+برای توقف بودجهٔ اجرای قبل، ابتدا سلول ۷ را روی run قبلی برای حفظ شواهد اجرا
 کنید. سپس پس از commit/push، سلول‌های ۱، ۲، ۳ و ۴ را با SHA تازه و Run ID جدید مثل
-`pilot2-20261201-c` اجرا کنید. cache و ledger همان مسیر قبلی را حفظ کنید؛ نه نیازی به
+`pilot2-20261201-e` اجرا کنید. cache و ledger همان مسیر قبلی را حفظ کنید؛ نه نیازی به
 پاک‌کردن cache است و نه به تغییر Secret/seed. بخش موجود cache با hash بازاستفاده می‌شود؛
-برای ادامهٔ خواندن فقط بلوک‌های واقعاً مفقود دریافت می‌شوند. اگر خطای 429 آمد، retry نکنید.
+بلوک مفقود فقط انتهای cache را مشخص می‌کند و هیچ دریافت/رزرو تازه‌ای انجام نمی‌شود.
 
-در خلاصهٔ v3، `metadata_source_rows_scanned` و `metadata_source_speakers_seen` کل
+در خلاصهٔ cache-only، `metadata_source_rows_scanned` و `metadata_source_speakers_seen` کل
 TSV بررسی‌شده را توصیف می‌کنند؛ `metadata_rows` و `metadata_speakers` pool نگهداری‌شده‌اند.
 `archive_body_bytes_this_attempt=0` فقط یعنی این تلاش body تازه نخوانده است؛ صفر بودن
 کل انتقال تاریخی نیست. گزارش جمع رزرو و cache جداست.

@@ -422,6 +422,8 @@ def audio(args):
          auditory_acceptance=None, gate_2='OPEN'))
     if any(s['clips'] < config['minimum_clips_per_split'] for s in summary.values()):
         raise ValueError('Audio exclusions left insufficient split clips; frozen splits must not be refilled using test')
+    if any(s['speakers'] < config['minimum_speakers_per_split'] for s in summary.values()):
+        raise ValueError('Audio exclusions left fewer than two speakers in a split; no reassignment or refill')
     print(f'صوت بررسی شد: {len(accepted)} سالم، {len(excluded)} حذف؛ {measured_total:.1f} ثانیه واقعی. شنیدن انسانی و duplicateهای بازکدگذاری‌شده هنوز تأیید نشده‌اند.')
 
 

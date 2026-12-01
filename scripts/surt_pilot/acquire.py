@@ -24,16 +24,21 @@ class AcquisitionStop(RuntimeError):
     pass
 
 
+class CacheBoundary(AcquisitionStop):
+    """The contiguous verified cache ended; never a network permission."""
+
+
 def utc():
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
 class RangeReader:
-    def __init__(self, cache, settings, evidence, key, api_settings, session=None):
+    def __init__(self, cache, settings, evidence, key, api_settings, session=None, cache_only=False):
         self.cache = cache
         self.settings = settings
         self.evidence = evidence
         self.key = key
+        self.cache_only = cache_only
         self.api_settings = api_settings
         self.position = 0
         self.buffer = bytearray()
@@ -52,6 +57,8 @@ class RangeReader:
         else:
             self.session = session
             self.client_version = 'injected-unit-fixture'
+        if cache_only and not (cache / 'ledger.jsonl').is_file():
+            raise AcquisitionStop('Cache-only mode requires the existing cache and ledger; no download or accounting reset')
         cache.mkdir(parents=True, exist_ok=True)
         self.ledger = cache / 'ledger.jsonl'
         if not self.ledger.exists():
@@ -98,6 +105,8 @@ class RangeReader:
         if self.phase == 'metadata' and start + amount > self.settings['metadata_prefix_bytes']:
             raise AcquisitionStop('16MiB metadata-prefix boundary reached before a usable metadata pool')
         directory = self.cache / self.evidence['archive_sha256_reported_by_api']
+        if self.cache_only and not directory.is_dir():
+            raise CacheBoundary('Verified contiguous cache ended')
         directory.mkdir(exist_ok=True)
         target = directory / f'{start:012d}-{amount}.bin'
         index = target.with_suffix('.json')
@@ -110,6 +119,8 @@ class RangeReader:
             chunk = target.read_bytes()
             self.cached_bytes += len(chunk)
         else:
+            if self.cache_only:
+                raise CacheBoundary('Verified contiguous cache ended; no request/reservation made')
             if self.charged() + amount > self.settings['archive_transport_cap_bytes']:
                 raise AcquisitionStop('Persistent archive transport reservation cap reached; no full download')
             # Reserve BEFORE the request. Failed/partial requests retain their
@@ -323,6 +334,8 @@ def main():
         if sha(ROOT / relative) != expected:
             raise RuntimeError('Implementation changed after run initialization; preserve run and use exact pushed code')
     settings = config['prefix_inspection']
+    if settings.get('cache_only_recovery'):
+        raise RuntimeError('Network acquisition is disabled in this profile; use cache_subset.py with the existing cache')
     key = clean_key(os.environ.pop(config['api_probe']['environment_variable'], ''))
     evidence = read(CONFIG.parent / 'user-access-evidence-v1.json')
     destination = args.run / 'private/acquisition'

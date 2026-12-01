@@ -10,7 +10,7 @@ import unittest
 if platform.system() != 'Linux' or not Path('/kaggle/working').is_dir():
     raise RuntimeError('These tests are authorized only on Kaggle')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts/surt_pilot'))
-from acquire import AcquisitionStop, RangeReader, metadata_snapshot
+from acquire import AcquisitionStop, CacheBoundary, RangeReader, metadata_snapshot
 from pipeline import CONFIG, grouped_splits, read
 
 
@@ -44,12 +44,12 @@ class AcquisitionTests(unittest.TestCase):
         def close(self):
             pass
 
-    def reader(self, directory, response):
+    def reader(self, directory, response, cache_only=False):
         session = self.Session(response)
         settings = dict(prior_archive_body_bytes_minimum=0, range_block_bytes=4,
                         metadata_prefix_bytes=8, archive_transport_cap_bytes=16)
         evidence = dict(archive_size_bytes=16, archive_sha256_reported_by_api='a' * 64)
-        reader = RangeReader(Path(directory), settings, evidence, 'unit-key', {}, session=session)
+        reader = RangeReader(Path(directory), settings, evidence, 'unit-key', {}, session=session, cache_only=cache_only)
         reader.url = 'https://example.invalid/ephemeral'
         return reader, session
 
@@ -96,6 +96,26 @@ class AcquisitionTests(unittest.TestCase):
                 replay.read(4)
             self.assertEqual(session.calls, [])
             self.assertEqual(target.read_bytes(), b'bad!')
+
+    def test_cache_only_boundary_never_requests_or_reserves_more_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            original, _ = self.reader(temp, self.Response())
+            original.read(4)
+            ledger = (Path(temp) / 'ledger.jsonl').read_bytes()
+            cached, session = self.reader(temp, self.Response(), cache_only=True)
+            self.assertEqual(cached.read(4), b'abcd')
+            with self.assertRaises(CacheBoundary):
+                cached.read(4)
+            self.assertEqual(session.calls, [])
+            self.assertEqual(cached.network_bytes, 0)
+            self.assertEqual(cached.asset_requests, 0)
+            self.assertEqual((Path(temp) / 'ledger.jsonl').read_bytes(), ledger)
+
+    def test_cache_only_does_not_initialize_a_missing_transfer_ledger(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(AcquisitionStop):
+                self.reader(temp, self.Response(), cache_only=True)
+            self.assertFalse((Path(temp) / 'ledger.jsonl').exists())
 
     def test_retained_tsv_and_conversion_are_bounded(self):
         config = read(CONFIG)
