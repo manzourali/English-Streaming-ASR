@@ -129,6 +129,26 @@ class AcquisitionTests(unittest.TestCase):
             self.assertTrue(any(r['source_tsv_row'] >= 5000 for r in result))
             self.assertLessEqual(sum(r['client_id'] == 's0' for r in result), config['limits']['clips_per_speaker'])
 
+    def test_literal_and_unmatched_quotes_do_not_consume_tsv_columns(self):
+        config = read(CONFIG)
+        references = ['"سلام به دنیا', 'او گفت "سلام"']
+        payload = ('client_id\tpath\tsentence\tlocale\n' + ''.join(
+            f's{i}\tquote{i}.mp3\t{text}\tfa\n' for i, text in enumerate(references))).encode()
+        with tempfile.TemporaryDirectory() as temp:
+            result, _, _ = metadata_snapshot(io.BytesIO(payload), config,
+                Path(temp) / 'metadata.jsonl', expected_size=len(payload))
+            self.assertEqual({row['sentence'] for row in result}, set(references))
+            self.assertTrue(all(row['locale'] == 'fa' for row in result))
+
+    def test_real_column_mismatch_still_stops_without_silently_skipping(self):
+        config = read(CONFIG)
+        payload = b'client_id\tpath\tsentence\tlocale\ns1\ta.mp3\tmissing-locale\n'
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / 'metadata.jsonl'
+            with self.assertRaisesRegex(AcquisitionStop, r'data row 0 .*expected 4, got 3'):
+                metadata_snapshot(io.BytesIO(payload), config, target, expected_size=len(payload))
+            self.assertFalse(target.exists())
+
     def test_selected_identities_do_not_depend_on_source_row_order(self):
         config = read(CONFIG)
         header = 'client_id\tpath\tsentence\tlocale\n'

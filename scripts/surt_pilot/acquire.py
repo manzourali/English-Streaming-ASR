@@ -241,9 +241,12 @@ def metadata_snapshot(fileobj, config, destination, diagnostics=None, expected_s
         data = line()
         if not data:
             break
-        values = next(csv.reader([data.decode('utf-8').rstrip('\r\n')], delimiter='\t'))
+        # References can contain literal/unmatched quotes; they are TSV text,
+        # not CSV quoting instructions that may swallow following tab fields.
+        values = next(csv.reader([data.decode('utf-8').rstrip('\r\n')],
+                                 delimiter='\t', quoting=csv.QUOTE_NONE))
         if len(values) != len(header):
-            raise AcquisitionStop('TSV column count mismatch')
+            raise AcquisitionStop(f'TSV column count mismatch at data row {source_rows} (0-based): expected {len(header)}, got {len(values)}')
         row = dict(zip(header, values))
         name = safe_name(row['path'])
         client = row['client_id']
