@@ -222,6 +222,9 @@ def plan(args):
                 raise ValueError('clip byte cap')
             item = dict(schema_version=config['schema_version'], source_id=source,
                         source_id_sha256=hashed(source),
+                        source_tsv_row=row.get('source_tsv_row'), sentence_id=row.get('sentence_id'),
+                        source_metadata_member=receipt.get('source_metadata_member'),
+                        source_metadata_sha256=receipt.get('source_metadata_sha256'),
                         speaker_hash=hashed('cv-client:' + client), text_raw=row['sentence'], text_normalized=text,
                         text_policy=VERSION, original_sha256=row.get('original_sha256'),
                         reserved_bytes=reserve, duration_metadata_seconds=duration,

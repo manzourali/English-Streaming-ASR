@@ -6,6 +6,7 @@ features, token fitting, augmentation, model loading or training here.
 import argparse
 import csv
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -191,24 +192,52 @@ class ScanLimit:
         return data
 
 
-def metadata_snapshot(fileobj, config, destination):
-    limit = config['limits']['metadata_bytes']
+def metadata_snapshot(fileobj, config, destination, diagnostics=None, expected_size=None):
+    """Scan bounded source metadata completely; sample speakers, not a row prefix.
+
+    This happens before split freeze, audio decoding and tokenizer fitting. The
+    seed and quotas are fixed in the profile and never selected from test quality.
+    """
+    settings = config['prefix_inspection']
+    source_cap = settings['metadata_source_bytes']
+    row_cap = settings['metadata_source_rows']
+    retained_cap = config['limits']['metadata_bytes']
+    speaker_cap = config['limits']['speakers']
+    clips_cap = config['limits']['clips_per_speaker']
+    seed = str(config['seed'])
+    stats = diagnostics if diagnostics is not None else {}
+    stats.update(metadata_sampling='complete-bounded-train-tsv-seeded-speakers-v3',
+                 metadata_source_complete=False, metadata_source_rows_scanned=0,
+                 metadata_source_bytes_scanned=0, metadata_source_speakers_seen=0)
+    if expected_size is not None and not 0 < expected_size <= source_cap:
+        raise AcquisitionStop('Complete train.tsv exceeds the explicit 16MiB source-metadata cap; no partial-prefix fallback')
     consumed = 0
+    digest = hashlib.sha256()
     def line():
         nonlocal consumed
-        remaining = limit - consumed
+        remaining = source_cap - consumed
         if remaining <= 0:
-            raise AcquisitionStop('Retained metadata 8MiB cap reached')
+            # Exact-size sources can finish without a speculative extra read.
+            if expected_size == consumed:
+                return b''
+            raise AcquisitionStop('Decoded source-metadata byte cap reached before complete train.tsv')
         value = fileobj.readline(remaining)
         consumed += len(value)
+        digest.update(value)
+        stats['metadata_source_bytes_scanned'] = consumed
         if value and not value.endswith(b'\n'):
-            raise AcquisitionStop('Incomplete TSV line at metadata cap; no silent truncation')
+            raise AcquisitionStop('Incomplete source TSV line; refusing a biased/truncated sample')
         return value
     header = line().decode('utf-8-sig').rstrip('\r\n').split('\t')
-    if not {'client_id', 'path', 'sentence', 'locale'}.issubset(header):
-        raise AcquisitionStop('Official train.tsv lacks required fields')
-    result, raw = [], []
-    for _ in range(config['limits']['metadata_rows']):
+    if len(set(header)) != len(header) or not {'client_id', 'path', 'sentence', 'locale'}.issubset(header):
+        raise AcquisitionStop('Official train.tsv lacks unique required fields')
+    pools, all_speakers, all_sources = {}, set(), set()
+    source_rows = 0
+    while True:
+        if source_rows >= row_cap:
+            if expected_size == consumed:
+                break
+            raise AcquisitionStop('Source-metadata row cap reached; no first-row-prefix fallback')
         data = line()
         if not data:
             break
@@ -216,19 +245,60 @@ def metadata_snapshot(fileobj, config, destination):
         if len(values) != len(header):
             raise AcquisitionStop('TSV column count mismatch')
         row = dict(zip(header, values))
-        safe_name(row['path'])
-        raw.append(row)
-        result.append(dict(path=row['path'], client_id=row['client_id'], sentence=row['sentence'],
-            sentence_id=row.get('sentence_id'), locale=row['locale'], validated=True,
+        name = safe_name(row['path'])
+        client = row['client_id']
+        if not client or client != client.strip() or row['locale'] != 'fa' or not row['sentence'].strip():
+            raise AcquisitionStop('Invalid source identity/locale/reference; no invented replacements')
+        speaker = hashed('cv-client:' + client)
+        if name in all_sources:
+            raise AcquisitionStop('Repeated source path in official train.tsv; review before selection')
+        all_sources.add(name)
+        all_speakers.add(speaker)
+        index = source_rows
+        source_rows += 1
+        stats.update(metadata_source_rows_scanned=source_rows,
+                     metadata_source_speakers_seen=len(all_speakers))
+        rank = (hashed(seed + ':metadata-speaker:' + speaker), speaker)
+        if speaker not in pools:
+            if len(pools) >= speaker_cap:
+                worst = max(pools, key=lambda s: pools[s]['rank'])
+                if rank >= pools[worst]['rank']:
+                    continue
+                # Only discard an in-memory provisional candidate; no persisted
+                # run, cache or evidence is deleted or overwritten.
+                del pools[worst]
+            pools[speaker] = dict(rank=rank, records=[])
+        records = pools[speaker]['records']
+        records.append((hashed(seed + ':metadata-clip:' + name), name, index, row))
+        records.sort(key=lambda entry: (entry[0], entry[1]))
+        del records[clips_cap:]
+    if expected_size is not None and consumed != expected_size:
+        raise AcquisitionStop('Source train.tsv byte count differs from tar member size')
+    stats.update(metadata_source_complete=True, metadata_source_sha256=digest.hexdigest())
+    retained = [record for speaker in sorted(pools, key=lambda s: pools[s]['rank'])
+                for record in pools[speaker]['records']]
+    if not retained:
+        raise AcquisitionStop('Complete source metadata contains no usable records')
+    if len(retained) > config['limits']['metadata_rows']:
+        raise AcquisitionStop('Retained metadata row cap exceeded; explicit profile review required')
+    result, raw = [], []
+    for rank, name, index, row in retained:
+        raw.append(dict(row, source_tsv_row=index))
+        result.append(dict(path=name, client_id=row['client_id'], sentence=row['sentence'],
+            sentence_id=row.get('sentence_id'), source_tsv_row=index, locale=row['locale'], validated=True,
             validation_basis='official pinned release train.tsv; dataset datasheet lists training splits within validated clips',
             duration_metadata_seconds=None, bytes=None, original_sha256=None))
-    # JSON size as well as source TSV bytes must fit the retained metadata cap.
     encoded = ''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in result).encode()
-    if len(encoded) > limit:
-        raise AcquisitionStop('JSONL metadata snapshot exceeds 8MiB; no automatic truncation/tuning')
+    raw_encoded = ''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in raw).encode()
+    if len(encoded) + len(raw_encoded) > retained_cap:
+        raise AcquisitionStop('Combined retained metadata exceeds 8MiB; no automatic truncation/tuning')
+    stats.update(metadata_retained_rows=len(result), metadata_retained_bytes=len(encoded) + len(raw_encoded),
+                 metadata_retained_speakers=len(pools))
     with destination.open('xb') as stream:
         stream.write(encoded)
-    jsonl(destination.parent / 'source-rows.jsonl', raw)
+    with (destination.parent / 'source-rows.jsonl').open('xb') as stream:
+        stream.write(raw_encoded)
+    dump(destination.parent / 'metadata-sampling.json', stats)
     return result, consumed, header
 
 
@@ -265,7 +335,7 @@ def main():
     signal.signal(signal.SIGALRM, expired)
     signal.alarm(settings['wall_seconds'])
     reader = RangeReader(cache, settings, evidence, key, config['api_probe'])
-    report = dict(gate_2='OPEN', scope='seeded bounded archive-prefix pool; not a uniform corpus sample',
+    report = dict(gate_2='OPEN', scope='seeded speaker-balanced sample of complete bounded official train.tsv; not uniform across CV27',
                   audio_decoded=False, augmentation=False, training=False,
                   full_archive_checksum_verified=False, prior_transfer_history_complete=False)
     acquired, members = [], []
@@ -287,7 +357,7 @@ def main():
                     if member.name == root + '/train.tsv' and selected is None:
                         metadata_file = destination / 'metadata.jsonl'
                         with archive.extractfile(member) as stream:
-                            snapshot, retained, columns = metadata_snapshot(stream, config, metadata_file)
+                            snapshot, retained, columns = metadata_snapshot(stream, config, metadata_file, diagnostics=report, expected_size=member.size)
                         report.update(metadata_rows=len(snapshot), metadata_speakers=len({r['client_id'] for r in snapshot}),
                                       metadata_tsv_bytes_parsed=retained, metadata_member_bytes=member.size,
                                       metadata_prefix_bytes_consumed=reader.position, columns=columns)
@@ -301,12 +371,16 @@ def main():
                             route_evidence='private/acquisition/exposure-ledger.json and persistent Range cache ledger',
                             metadata_sha256=sha(metadata_file), subset_origin_checksum=sha(metadata_file),
                             checksum_scope='metadata_snapshot; full archive checksum not computed',
+                            source_metadata_member=member.name,
+                            source_metadata_sha256=report['metadata_source_sha256'],
+                            source_metadata_rows=report['metadata_source_rows_scanned'],
+                            metadata_sampling=report['metadata_sampling'],
                             source_archive_api_sha256=evidence['archive_sha256_reported_by_api'],
                             speaker_mapping_evidence=None, exposure_history_evidence=None,
                             reencoded_duplicate_review_evidence=None)
                         receipt_file = destination / 'access-receipt.json'
                         dump(receipt_file, receipt)
-                        print(f'Metadata: {len(snapshot)} ردیف و {report["metadata_speakers"]} گوینده؛ اکنون انتخاب با seed ثابت و split مستقل فریز می‌شود.', flush=True)
+                        print(f'Metadata: کل train.tsv در سقف بررسی شد: {report["metadata_source_rows_scanned"]} ردیف و {report["metadata_source_speakers_seen"]} گوینده؛ pool ثابت نگهداری‌شده: {len(snapshot)} ردیف و {report["metadata_speakers"]} گوینده؛ اکنون split فریز می‌شود.', flush=True)
                         plan(argparse.Namespace(run=args.run, metadata=metadata_file, receipt=receipt_file, ledgers=args.ledgers))
                         selected = {r['source_id']: r for r in rows(args.run / 'private/selection.jsonl')}
                         reader.phase = 'audio'
@@ -355,7 +429,7 @@ def main():
         lockfile.close()
     print(f'دریافت محدود: metadata={report.get("metadata_rows", 0)}، صوت محفوظ={len(acquired)}؛ شبکهٔ این تلاش={report["archive_body_bytes_this_attempt"]} بایت؛ gate باز است.', flush=True)
     if not report['selected_audio_complete']:
-        print('توقف: ' + report['reason'], flush=True)
+        print(f'توقف: {report["reason"]}؛ ردیف‌های منبع بررسی‌شده={report.get("metadata_source_rows_scanned", 0)}، گویندگان دیده‌شده={report.get("metadata_source_speakers_seen", 0)}.', flush=True)
         raise SystemExit(2)
     print('صوت‌های انتخاب ثابت دریافت شدند؛ سلول ۵ صحت decode و مدت را بررسی می‌کند. آموزش شروع نشده است.', flush=True)
 

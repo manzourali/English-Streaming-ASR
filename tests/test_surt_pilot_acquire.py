@@ -1,6 +1,6 @@
 """Kaggle-only bounded acquisition tests with fake HTTP; no real corpus/audio."""
 import io
-import json
+import hashlib
 from pathlib import Path
 import platform
 import sys
@@ -107,8 +107,63 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(result[0]['sentence'], 'سلام')
             config['limits']['metadata_bytes'] = 20
             with self.assertRaises(AcquisitionStop):
-                metadata_snapshot(io.BytesIO(b'client_id\tpath\tsentence\tlocale\n'), config,
+                metadata_snapshot(io.BytesIO('client_id\tpath\tsentence\tlocale\ns1\tb.mp3\tسلام\tfa\n'.encode()), config,
                                   Path(temp) / 'too-small.jsonl')
+
+    def test_sampling_includes_speakers_after_first_5000_source_rows(self):
+        config = read(CONFIG)
+        header = 'client_id\tpath\tsentence\tlocale\n'
+        early = [f's0\ta{i}.mp3\tواژه\tfa\n' for i in range(5000)]
+        late = [f's{s}\tb{s}-{i}.mp3\tواژه\tfa\n' for s in range(1, 8) for i in range(2)]
+        payload = (header + ''.join(early + late)).encode()
+        with tempfile.TemporaryDirectory() as temp:
+            stats = {}
+            result, consumed, _ = metadata_snapshot(io.BytesIO(payload), config,
+                Path(temp) / 'metadata.jsonl', diagnostics=stats, expected_size=len(payload))
+            self.assertTrue(stats['metadata_source_complete'])
+            self.assertEqual(stats['metadata_source_rows_scanned'], 5014)
+            self.assertEqual(stats['metadata_source_speakers_seen'], 8)
+            self.assertEqual(stats['metadata_source_sha256'], hashlib.sha256(payload).hexdigest())
+            self.assertEqual(consumed, len(payload))
+            self.assertEqual(len({r['client_id'] for r in result}), 8)
+            self.assertTrue(any(r['source_tsv_row'] >= 5000 for r in result))
+            self.assertLessEqual(sum(r['client_id'] == 's0' for r in result), config['limits']['clips_per_speaker'])
+
+    def test_selected_identities_do_not_depend_on_source_row_order(self):
+        config = read(CONFIG)
+        header = 'client_id\tpath\tsentence\tlocale\n'
+        records = [f's{s}\tc{s}-{i}.mp3\tواژه\tfa\n' for s in range(8) for i in range(12)]
+        config['limits']['speakers'] = 6
+        with tempfile.TemporaryDirectory() as temp:
+            left = Path(temp) / 'left'
+            right = Path(temp) / 'right'
+            left.mkdir()
+            right.mkdir()
+            first, _, _ = metadata_snapshot(io.BytesIO((header + ''.join(records)).encode()), config, left / 'metadata.jsonl')
+            second, _, _ = metadata_snapshot(io.BytesIO((header + ''.join(reversed(records))).encode()), config, right / 'metadata.jsonl')
+            self.assertEqual({(r['client_id'], r['path']) for r in first},
+                             {(r['client_id'], r['path']) for r in second})
+            self.assertEqual(len({r['client_id'] for r in first}), 6)
+
+    def test_source_scan_stops_at_caps_without_persisting_a_partial_sample(self):
+        config = read(CONFIG)
+        payload = b'client_id\tpath\tsentence\tlocale\ns1\ta.mp3\tx\tfa\ns2\tb.mp3\ty\tfa\n'
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / 'metadata.jsonl'
+            config['prefix_inspection']['metadata_source_bytes'] = 16
+            source = io.BytesIO(payload)
+            with self.assertRaises(AcquisitionStop):
+                metadata_snapshot(source, config, target, expected_size=len(payload))
+            self.assertEqual(source.tell(), 0)
+            self.assertFalse(target.exists())
+            config['prefix_inspection']['metadata_source_bytes'] = 1024
+            config['prefix_inspection']['metadata_source_rows'] = 1
+            stats = {}
+            with self.assertRaises(AcquisitionStop):
+                metadata_snapshot(io.BytesIO(payload), config, target, diagnostics=stats, expected_size=len(payload))
+            self.assertFalse(stats['metadata_source_complete'])
+            self.assertEqual(stats['metadata_source_rows_scanned'], 1)
+            self.assertFalse(target.exists())
 
     def test_seeded_groups_require_two_speakers_per_split_without_seed_search(self):
         config = read(CONFIG)

@@ -1,6 +1,6 @@
 # Persian SURT feasibility — current evidence and open gates
 
-Updated 2026-11-20. The current research target is Persian language adaptation
+Updated 2026-12-01. The current research target is Persian language adaptation
 of SURT 2.0 for overlapping voices. The [roadmap](PERSIAN_SURT_ROADMAP_FA.md)
 and [stage prompts](prompts/PERSIAN_SURT_FOLLOWUPS.md) define the next gated work.
 Stages 1A, 1B and technical 1C are accepted. Stage 2 local implementation was authorized and prepared on 2026-11-20; its gate remains OPEN.
@@ -138,9 +138,15 @@ User-provided Kaggle access/metadata probes are now reviewed as limited evidence
 is now prepared, based on the user's successful 16MiB metadata-prefix approach:
 16MiB prefix discovery, 8MiB/5000-row retained metadata, 256MiB persistent archive
 transport reservations including known prior traffic, then only frozen selected
-MP3s. It has not been executed. Sequential gzip may require too much transfer
+MP3s. Version v2 was executed by the user as `pilot2-20261201-b` and stopped with
+5000 metadata rows/four speakers, no saved audio and zero newly received archive
+body bytes. The pasted output is user-reported evidence, not a locally reviewed
+complete run bundle. Version v3 fixes row-prefix bias: it scans complete train.tsv
+only under 16MiB decoded/40000 source-row ceilings, hash-samples at most 60
+speakers x8 clips, and retains at most 8MiB/5000 rows. The compressed prefix and
+cumulative transport ceilings are unchanged. v3 is unexecuted. Sequential gzip may require too much transfer
 to reach selected audio; that is an explicit stop, not permission to fetch all.
-Sampling is seeded within a bounded prefix pool, not uniform over CV27.
+Sampling is seeded across complete bounded train.tsv metadata, not uniform over all CV27.
 Known mini model exposures can remain in train but are excluded from held-out
 speaker groups. CV27 metadata-only access inspection is retained as provenance
 and no longer mistaken for model/test-quality exposure; its missing historic

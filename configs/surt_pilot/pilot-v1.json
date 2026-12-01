@@ -88,12 +88,14 @@
     "prior_archive_body_bytes_minimum": 9699329,
     "prior_transport_history_complete": false,
     "cache_root": "/kaggle/working/surt-pilot-2/acquisition-cache",
-    "rationale": "User reauthorized bounded acquisition using the 16MiB prefix code; retained metadata remains 8MiB/5000 rows. Global archive transfer reservations remain 256MiB including known previous transfer. No full download."
+    "rationale": "v3 fixes prefix row-order bias: scan the complete official train.tsv only if <=16MiB decoded and <=40000 source rows, retaining <=60 seeded speakers x8 clips, <=5000 rows and <=8MiB JSONL. Compressed metadata prefix stays 16MiB; persistent archive reservation stays 256MiB including known history. No full audio download.",
+    "metadata_source_bytes": 16777216,
+    "metadata_source_rows": 40000
   },
-  "profile_revision": "bounded-random-pilot-v2",
+  "profile_revision": "bounded-random-pilot-v3",
   "selection_policy": {
-    "name": "seeded-speaker-groups-v2",
-    "scope": "hash-random selection within first 5000 official train.tsv rows, not uniform across the full corpus",
+    "name": "bounded-train-tsv-speaker-sampling-v3",
+    "scope": "deterministic speaker-balanced hash sampling from complete bounded official train.tsv, not from its first 5000 rows; not uniform over CV27",
     "prior_exposure": "known mini speakers/sources forced to train; never validation/test",
     "metadata_only_cv27_inspection": "recorded as provenance, not model/training/test-quality exposure"
   },
