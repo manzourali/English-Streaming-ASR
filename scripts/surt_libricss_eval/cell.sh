@@ -15,7 +15,10 @@ if [ "$STATUS" -eq 0 ]; then
   tail -n 8 "$CELL_LOG"
   printf 'Completed %s; run evidence: %s\n' "$LABEL" "$RUN"
 else
-  printf 'FAILED %s (exit %s); evidence retained; run scoring/archive cells.\n' "$LABEL" "$STATUS"
+  printf 'FAILED %s (exit %s); evidence retained; run archive cell.\n' "$LABEL" "$STATUS"
+  if [ -f "$RUN/selection-seal.json" ]; then
+    printf 'Frozen selection exists; scoring can retain missing decodes in the denominator.\n'
+  fi
   tail -n 25 "$CELL_LOG"
 fi
 exit "$STATUS"

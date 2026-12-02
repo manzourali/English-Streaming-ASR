@@ -13,10 +13,10 @@ whole-file B=1/FP32 با chunk=32 و left chunks=4، modified_beam_search با b
 ## پیش‌نیاز واقعی؛ هنوز نتیجهٔ اجرا وجود ندارد
 
 کاربر ابتدا تغییرات را commit و push می‌کند. SHA نهایی اکنون قابل پیش‌بینی نیست.
-یک فایل کوچک `project-commit.txt` با **فقط SHA کامل ۴۰حرفی همان commit push‌شده** به ورودی
-خصوصی Kaggle اضافه کنید. سلول ۱ دقیقاً یک فایل با این نام می‌پذیرد، آن SHA را fetch و
-checkout می‌کند و SHA را در run ثبت می‌کند. هیچ placeholder اجرایی یا checkout از
-HEAD شناور نداریم؛ بدون این ورودی عمداً توقف می‌کند.
+در ابتدای سلول ۱، مقدار `PROJECT_COMMIT` را با **SHA کامل ۴۰حرفی همان commit push‌شده**
+جایگزین کنید؛ برای هش کامیت هیچ فایل یا ورودی اضافی لازم نیست. سلول همان SHA را اعتبارسنجی،
+fetch و checkout می‌کند و در run ثبت می‌کند. تا پیش از واردکردن هش واقعی، سلول آمادهٔ
+اجرا نیست و با پیام روشن متوقف می‌شود.
 
 همچنین این ورودی‌ها باید واقعاً موجود باشند:
 
@@ -49,6 +49,7 @@ output/cache/ledger قبلی پاک نمی‌شوند. `active-run.txt` فقط �
 ```bash
 %%bash
 set -euo pipefail
+PROJECT_COMMIT=""  # فقط هش کامل کامیت push‌شده را اینجا قرار دهید.
 export EVAL=/kaggle/working/surt-libricss-eval
 export PROJECT="$EVAL/project"
 mkdir -p "$EVAL"
@@ -57,18 +58,10 @@ printf 'Preparing exact source; full private log: %s\n' "$BOOT_LOG"
 set +e
 (
 set -euo pipefail
-PROJECT_COMMIT="$(python3 - <<'PY'
-from pathlib import Path
-import re
-files=list(Path('/kaggle/input').rglob('project-commit.txt'))
-if len(files)!=1:
-    raise SystemExit('Need exactly one project-commit.txt containing the actual pushed commit SHA')
-sha=files[0].read_text().strip()
-if not re.fullmatch('[0-9a-f]{40}',sha):
-    raise SystemExit('project-commit.txt must contain only a full lowercase pushed SHA')
-print(sha)
-PY
-)"
+if [[ ! "$PROJECT_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+  printf 'Set PROJECT_COMMIT at the top of this cell to the full 40-character lowercase pushed commit SHA.\n' >&2
+  exit 1
+fi
 REMOTE=https://github.com/manzourali/English-Streaming-ASR.git
 if [ -d "$PROJECT/.git" ]; then
   test "$(git -C "$PROJECT" remote get-url origin)" = "$REMOTE"
@@ -200,6 +193,18 @@ Discovery فقط ورودی mountشده و cache موجود را می‌خوان
 متصل باشد. در نبود آن `data-blocker.json` ایجاد می‌شود؛ در نبود وزن درست
 `asset-blocker.json` می‌ماند. دانلود کامل یا جایگزینی خودکار نداریم. پس از این شکست،
 سلول آرشیو همچنان قابل اجراست؛ برای تلاش بعد ID تازه و ورودی صحیح لازم است.
+
+تکرار discovery، blocker قبلی را حفظ و نتیجهٔ هر بررسی را در
+`asset-blocker-attempt-*.json` یا `data-blocker-attempt-*.json` ثبت می‌کند. گزارش وزن مشخص
+می‌کند کدام فایل در هر مسیر بررسی‌شده مفقود یا دارای hash متفاوت است. وجود blocker قبلی
+به‌تنهایی دیگر خطای `FileExistsError` ایجاد نمی‌کند. وزن و tokenizer انگلیسی باید هر سه
+در ساختار قرارداد کنار هم باشند؛ وجود وزن فارسی یا فایل review کافی نیست.
+
+برای اجرای گرفتار این خطا، ابتدا با سلول ۱۰ همان run را آرشیو کنید؛ فایل blocker،
+partialها و ledger را حذف نکنید. پس از push اصلاح، SHA تازه را در سلول ۱ قرار دهید و با
+Run ID تازه ادامه دهید تا snapshot/hash سورس با کد اجراشده منطبق بماند. محیط موجود و
+checkout اختصاصی Icefall بازاستفاده می‌شوند. تا selection فریز نشده، فقط آرشیو لازم است؛
+scoring در این نقطه قابل اجرا نیست.
 
 ```bash
 %%bash

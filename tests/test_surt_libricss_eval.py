@@ -108,6 +108,24 @@ class PackagingTests(unittest.TestCase):
     def setUpClass(cls):
         kaggle_only()
 
+    def test_repeated_input_blocker_preserves_first_and_records_retries(self):
+        from inputs import record_blocker, record_input
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            blocker = root / 'asset-blocker.json'
+            first = record_blocker(blocker, dict(status='missing'))
+            original = blocker.read_bytes()
+            second = record_blocker(blocker, dict(status='hash_mismatch'))
+            self.assertNotEqual(first, second)
+            self.assertEqual(blocker.read_bytes(), original)
+            self.assertEqual(json.loads(second.read_text())['status'], 'hash_mismatch')
+            binding = root / 'assets.json'
+            record_input(binding, dict(path='same'))
+            record_input(binding, dict(path='same'))
+            with self.assertRaises(SystemExit):
+                record_input(binding, dict(path='different'))
+            self.assertEqual(json.loads(binding.read_text()), dict(path='same'))
+
     def test_listening_contains_audio_review_excludes_private(self):
         from pipeline import archive
         # Deliberately non-audio software bytes: packaging test, no ASR claim.
