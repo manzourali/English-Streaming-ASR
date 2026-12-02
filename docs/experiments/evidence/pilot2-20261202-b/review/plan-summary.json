@@ -1,0 +1,16 @@
+{
+  "clips": 64,
+  "speakers": 8,
+  "splits": {
+    "validation": 16,
+    "test": 16,
+    "train": 32
+  },
+  "reserved_seconds": 768,
+  "reserved_bytes": 2125056,
+  "exclusions": 0,
+  "unmapped_exposure_rows": 0,
+  "missing_user_prefix_exposure_rows": 0,
+  "selection_sha256": "aeb5bca19cf34e6b6c967082ab20c8a09480f21b703c49d0bc719159f0974e72",
+  "gate_2": "OPEN"
+}

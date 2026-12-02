@@ -1,0 +1,15 @@
+{
+  "gate_2": "OPEN",
+  "blockers": [
+    "MP3 reported/decoded length discrepancy requires independent source-integrity review",
+    "Cross-release speaker ID continuity not established",
+    "Completeness of all prior inspection/exposure ledgers not established",
+    "Reencoded/trimmed duplicate exclusion lacks independent evidence",
+    "Historical transfer total is only a documented lower bound"
+  ],
+  "checkpoint_transfer": "UNVERIFIED; deferred to training stage",
+  "augmentation_started": false,
+  "training_started": false,
+  "manual_acceptance_required": true,
+  "plan_sha256": "72a6d5b7672d28290f085d9856b993122b41b53c6e5233fa6a1dc811c87d6e14"
+}

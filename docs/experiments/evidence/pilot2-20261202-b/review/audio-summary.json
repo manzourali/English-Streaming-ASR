@@ -1,0 +1,58 @@
+{
+  "splits": {
+    "train": {
+      "clips": 32,
+      "speakers": 4,
+      "measured_seconds": 129.096,
+      "metadata_seconds_known": 0,
+      "metadata_duration_missing": 32,
+      "original_rates": {
+        "48000": 32
+      },
+      "original_channels": {
+        "1": 32
+      }
+    },
+    "validation": {
+      "clips": 16,
+      "speakers": 2,
+      "measured_seconds": 57.144,
+      "metadata_seconds_known": 0,
+      "metadata_duration_missing": 16,
+      "original_rates": {
+        "48000": 16
+      },
+      "original_channels": {
+        "1": 16
+      }
+    },
+    "test": {
+      "clips": 16,
+      "speakers": 2,
+      "measured_seconds": 79.032,
+      "metadata_seconds_known": 0,
+      "metadata_duration_missing": 16,
+      "original_rates": {
+        "48000": 16
+      },
+      "original_channels": {
+        "1": 16
+      }
+    }
+  },
+  "excluded": 0,
+  "duration_basis": "decoded samples / sample rate; header frame count retained separately",
+  "compressed_length_review_required": 64,
+  "decoder_versions": {
+    "soundfile": "0.14.0",
+    "libsndfile": "1.2.2"
+  },
+  "exclusion_reasons": {},
+  "exclusions_by_split": {},
+  "imported_bytes": 2125056,
+  "manifest_sha256": "4b5c8e076a8b7d4994bb35679bee1144bece8fc14bcebbf5c8cc6852a3e06b0d",
+  "exact_hash_collisions_removed": true,
+  "reencoded_duplicates_proven_absent": false,
+  "auditory_acceptance": null,
+  "gate_2": "OPEN"
+}

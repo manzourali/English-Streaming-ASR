@@ -1,0 +1,27 @@
+{
+  "gate_2": "OPEN",
+  "project_commit": "5ed5330da80152f0f3d1c24e9e5e68bce73a8461",
+  "config_sha256": "6c91c6100fae2b2154b19e96d7485e5f4d210c97c0ab79cb80db1dec360e9842",
+  "implementation_lock_sha256": "e9ae4e6c8314d906bceb31635724ac805b38d837e461091a7a3e9063a18156ab",
+  "source": {
+    "dataset_id": "cmu5xazgy00finq074vaqo1b3",
+    "release": "cv-corpus-27.0-2026-09-11",
+    "locale": "fa",
+    "url": "https://mozilladatacollective.com/datasets/cmu5xazgy00finq074vaqo1b3",
+    "license": "CC0-1.0",
+    "access_verified": true,
+    "subset_route_verified": false,
+    "whole_archive_allowed": false,
+    "network_download_enabled": false,
+    "user_reported_api_access": true,
+    "access_status": "Accepted user-provided Kaggle stdout: HTTP 200 download, 206 one-byte Range and first 5000 train.tsv rows. Local reproduction not performed; bounded audio subset remains unverified.",
+    "access_evidence": "configs/surt_pilot/user-access-evidence-v1.json",
+    "prefix_metadata_access_verified_from_user_evidence": true,
+    "bounded_range_acquisition_enabled": true
+  },
+  "blockers": [
+    "Official bounded subset access not yet verified",
+    "CV27 metadata/audio, mini overlap audit and Kaggle tests pending"
+  ],
+  "prior_gates": "1A, 1B and technical 1C accepted; quality unproven"
+}

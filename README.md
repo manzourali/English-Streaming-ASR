@@ -14,13 +14,15 @@ validation/test PI-WER is 100%; useful Persian recognition is not established.
 bounded full-model state, same-context parity, reset/EOF/tail and pre-EOF tokens.
 The saved checkpoint has only one Persian update; useful Persian adaptation,
 real long-conversation quality and live delivery/endpoint latency remain unproven.
-Stage 2 data/audio preparation has succeeded on Kaggle as reported for
-`pilot2-20261202-b`; supplied logs confirm a frozen 512-piece BPE trained only
-on 32 train sentences and artifact packaging. Unknown token counts are 0/288
-train, 1/216 validation and 1/432 test. **Gate 2 remains OPEN with five blockers**;
-the review bundle and exact blocker list still need inspection. These are text
-coverage results, not Persian ASR quality. Technical evidence supports project
-planning; formal stage acceptance and training-scale quality/cost remain open.
+Stage 2's `pilot2-20261202-b` review bundle is now verified: all seven indexed
+hashes match, contract tests passed on Kaggle, 64 clips/eight speakers totaling
+265.272 seconds were prepared, and the 512-piece BPE used only 32 train sentences.
+Unknown token counts are 0/288 train, 1/216 validation and 1/432 test.
+**Gate 2 remains OPEN** for MP3 source-integrity review, cross-release speaker-ID
+continuity, complete exposure history, reencoded duplicates and historical
+transfer accounting. These are preparation/coverage results, not Persian ASR
+quality. Technical evidence supports engineering planning; formal acceptance
+and training-scale quality/cost remain open.
 
 - [Stage 2 result, evidence limits and project-start decision](docs/experiments/surt_pilot_2_review_2026-12-02.md)
 - [Stage 2 bounded pilot data and text runbook](docs/KAGGLE_SURT_PILOT_2_RUNBOOK_FA.md)

@@ -1,0 +1,40 @@
+{
+  "splits": {
+    "train": {
+      "tokens": 288,
+      "unknown": 0,
+      "unknown_rate": 0.0,
+      "characters": 1341,
+      "train_character_coverage": 1.0,
+      "round_trip_failures": 0,
+      "latin_words": 0,
+      "latin_words_with_unknown": 0
+    },
+    "validation": {
+      "tokens": 216,
+      "unknown": 1,
+      "unknown_rate": 0.004629629629629629,
+      "characters": 416,
+      "train_character_coverage": 0.9975961538461539,
+      "round_trip_failures": 1,
+      "latin_words": 0,
+      "latin_words_with_unknown": 0
+    },
+    "test": {
+      "tokens": 432,
+      "unknown": 1,
+      "unknown_rate": 0.0023148148148148147,
+      "characters": 796,
+      "train_character_coverage": 0.9987437185929648,
+      "round_trip_failures": 1,
+      "latin_words": 0,
+      "latin_words_with_unknown": 0
+    }
+  },
+  "actual_vocab": 512,
+  "model_sha256": "e3b7559353a6abdbfb65a898648d637e4ef692d4dfc3ac0c834820b8f61e9c35",
+  "test_used_for_tuning": false,
+  "checkpoint_compatible": "UNVERIFIED",
+  "code_switching_quality": "not measured; text coverage only",
+  "gate_2": "OPEN"
+}

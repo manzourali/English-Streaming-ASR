@@ -3,7 +3,7 @@
 Updated 2026-12-02. The current research target is Persian language adaptation
 of SURT 2.0 for overlapping voices. The [roadmap](PERSIAN_SURT_ROADMAP_FA.md)
 and [stage prompts](prompts/PERSIAN_SURT_FOLLOWUPS.md) define the next gated work.
-Stages 1A, 1B and technical 1C are accepted. Stage 2 data/audio/tokenizer execution has now succeeded on Kaggle as reported by the user for `pilot2-20261202-b`; supplied cell 6/7 logs confirm train-only BPE and artifact packaging. Its formal gate remains OPEN with five blockers. See the [stage 2 review and project decision](experiments/surt_pilot_2_review_2026-12-02.md).
+Stages 1A, 1B and technical 1C are accepted. Stage 2 data/audio/tokenizer execution is verified from the `pilot2-20261202-b` review bundle: seven hashes match, Kaggle contract tests passed, 64 clips/eight speakers and 265.272 measured seconds were prepared. Its formal gate remains OPEN with five identified evidence blockers. See the [stage 2 review and project decision](experiments/surt_pilot_2_review_2026-12-02.md).
 
 ## What passed
 
@@ -132,17 +132,26 @@ coverage statistics on a tiny availability-biased sample, not ASR quality.
 No test-driven tokenizer changes are authorized. New token IDs still require
 semantic checkpoint transfer inspection, regardless of equal vocabulary size.
 
-The preceding cache-only run acquired 64 selected clips/eight speakers from
-5751 complete cached members without new network bytes, according to user
-stdout. Run b's exact final audio statistics, tests and hashes still require
-its review bundle. The old zero-accepted audio summary in `outputs/temp/`
-belongs to failed run a; it must not be used as evidence for run b.
+The reviewed run b bundle verifies 64 selected clips/eight speakers from 5751
+complete cached members with zero fresh network bytes/API/storage calls and an
+unchanged ledger. Audio totals 265.272 seconds, no exclusions: train 32 clips,
+four speakers, 129.096s; validation 16/two/57.144s; test 16/two/79.032s. All
+64 MP3s have reported-versus-decoded length discrepancies requiring integrity
+review. No Latin words occur in the sample; code-switching has not been tested.
+Held-out text has one round-trip failure per split. Preserve the frozen BPE.
 
-Cell 6 explicitly reports OPEN with five blockers; their text is not in the
-supplied logs. Inspect `review/result.json` in the small review archive before
-assigning or closing them. Cell 7 confirms creation of review and PRIVATE
-restart archives; neither archive's contents/restoration have yet been checked
-here. Preserve the originals, cached blocks, cumulative ledger and all attempts.
+All seven indexed artifact hashes match. The two test-suite hashes and config
+match recorded commit `5ed5330da80152f0f3d1c24e9e5e68bce73a8461`.
+The original small JSON evidence is retained under
+`docs/experiments/evidence/pilot2-20261202-b/`. Private audio/manifest contents
+and PRIVATE restart restoration have not been independently reviewed here.
+
+The five exact OPEN blockers are MP3 source integrity, cross-release speaker-ID
+continuity, completeness of exposure history, reencoded/trimmed duplicates and
+historical transfer accounting. The last is a lower-bound accounting limitation,
+not proof of data corruption or leakage. The others cannot be silently waived
+for an independent test claim. `status.json` is the initialization snapshot;
+its obsolete pending text must not replace final summaries/result.json.
 
 See the [stage 2 review](experiments/surt_pilot_2_review_2026-12-02.md) for log
 hashes, evidence limits and the decision sequence. First review the remaining

@@ -1,0 +1,9 @@
+{
+  "status": "passed",
+  "suites": {
+    "tests/test_surt_pilot.py": "3445fdff4edec694a43a60e90a1fc1e0856ff5943ea6e4f438adfff658711215",
+    "tests/test_surt_pilot_acquire.py": "3a78672d185d195e552857aed66b18a85d5735b032850e074357d36c12a2445b"
+  },
+  "project_commit": "5ed5330da80152f0f3d1c24e9e5e68bce73a8461",
+  "scope": "contract unit tests only; not real CV27 or ASR quality evidence"
+}
