@@ -108,6 +108,16 @@ class InferenceLifecycleTests(unittest.TestCase):
     def setUpClass(cls):
         kaggle_only()
 
+    def test_scoring_before_selection_skips_without_creating_metrics(self):
+        from unittest.mock import patch
+        import pipeline
+        with tempfile.TemporaryDirectory() as temporary:
+            run = Path(temporary)
+            with patch.object(pipeline, 'selection', side_effect=AssertionError('no selection should be read')):
+                pipeline.score(run)
+                pipeline.score(run)
+            self.assertEqual(list(run.iterdir()), [])
+
     def test_failed_retry_exposes_original_failure_without_writes_or_model_load(self):
         from unittest.mock import patch
         import inference
@@ -198,6 +208,35 @@ class SourceAuditTests(unittest.TestCase):
             self.assertEqual(report['source_hash_mismatches'], [])
             (root / 'model.py').write_text('different_model = True\n')
             self.assertEqual(collect(root, pins, base)['status'], 'blocked')
+
+    def test_fresh_checkout_restores_links_from_git_objects_without_touching_bad_seed(self):
+        from source_checkout import build
+        from source_audit import collect, SAMPLER
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            seed, pins, base = self.fixture(root / 'seed', links=True)
+            # Simulate archive/restoration replacing links with link-text files.
+            (seed / 'alias.py').unlink()
+            (seed / 'alias.py').write_text('model.py')
+            (seed / 'shared_alias').unlink()
+            (seed / 'shared_alias').write_text('shared')
+            run = root / 'phase/runs/fresh'
+            run.mkdir(parents=True)
+            cfg = json.loads((SCRIPTS.parents[1] / 'configs/surt_libricss_eval/evaluation.json').read_text())
+            (run / 'config.json').write_text(json.dumps(cfg))
+            (run / 'pins.json').write_text(json.dumps(pins))
+            destination = root / 'phase/source-trees/fresh/icefall'
+            build(seed, destination, run)
+            self.assertTrue((destination / 'alias.py').is_symlink())
+            self.assertTrue((destination / 'shared_alias').is_symlink())
+            self.assertEqual((destination / 'alias.py').read_bytes(), (destination / 'model.py').read_bytes())
+            self.assertEqual((seed / 'alias.py').read_text(), 'model.py')
+            self.assertFalse((seed / 'shared_alias').is_symlink())
+            (destination / SAMPLER).write_text('patched_sampler = True\n')
+            self.assertEqual(collect(destination, pins, base)['status'], 'passed')
+            before = (run / 'source-checkout.json').read_bytes()
+            build(seed, destination, run)
+            self.assertEqual((run / 'source-checkout.json').read_bytes(), before)
 
     def test_materialized_file_and_directory_links_require_exact_effective_bytes(self):
         from source_audit import collect

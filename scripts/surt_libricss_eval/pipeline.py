@@ -159,6 +159,11 @@ def extract(run):
 
 
 def score(run):
+    if not (run / 'selection-seal.json').is_file():
+        print(f'Scoring SKIPPED: no frozen selection for {run.name}. '
+              'No sample denominator exists; no WER was computed. '
+              f'Run archive cell 10 to preserve early-stage failure evidence: {run}')
+        return
     from scoring import aggregate, orc_wer, pi_wer
     rows = selection(run)
     write(run / 'scoring-started.json', dict(samples=len(rows)))

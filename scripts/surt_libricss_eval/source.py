@@ -33,9 +33,15 @@ def main():
         raise ValueError('Sampler patch not exactly inherited bytes')
     from source_audit import check
     check(args.icefall, args.run)
-    write(args.run / 'source-verified.json', dict(icefall_revision=rev,
+    result = dict(icefall_revision=rev, icefall_directory=str(args.icefall),
           source_sha256=pins['source_sha256'], sampler_patch_sha256=sha256(patch),
-          pretrained_diagnostics_patch_applied=False))
+          pretrained_diagnostics_patch_applied=False)
+    target = args.run / 'source-verified.json'
+    if target.exists():
+        if read(target) != result:
+            raise RuntimeError('Existing source verification binds a different checkout; preserve it and use a fresh attempt')
+    else:
+        write(target, result)
     print(f'Pinned dedicated Icefall verified; only inherited sampler patch applied; {args.run / "source-verified.json"}')
 
 

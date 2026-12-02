@@ -168,9 +168,13 @@ archive کوچک restart این فاز venv را شامل نمی‌شود؛ rest
 
 ## سلول ۳ — checkout اختصاصی recipe و تأیید source
 
-این مرحله وزن/داده نمی‌گیرد و وزن cache‌شدهٔ 1A را تغییر نمی‌دهد. تنها patch sampler
-از پیش پذیرفته‌شده اعمال می‌شود. pretrained.py دست‌نخورده می‌ماند؛ runner جدید مدل را
-مستقیماً با اجزای واقعی upstream اجرا می‌کند.
+این مرحله وزن/داده نمی‌گیرد و وزن cache‌شدهٔ 1A را تغییر نمی‌دهد. checkout قدیمی
+`$EVAL/icefall` فقط برای خواندن objectهای Git استفاده می‌شود؛ فایل‌های خراب/تغییریافتهٔ
+worktree قدیمی کپی یا reset نمی‌شوند. هر run یک checkout تازه در
+`$EVAL/source-trees/<RUN_ID>/icefall` دارد که از commit ثابت ساخته می‌شود. Git در فرمان
+checkout، symlink و executable bit را صریحاً بازسازی می‌کند؛ global config تغییر نمی‌کند.
+حجم فایل‌های tracked قبل از ساخت بررسی می‌شود؛ در revision پین‌شده حدود ۳۱MiB است.
+فقط patch sampler پذیرفته‌شده اعمال می‌شود و pretrained.py دست‌نخورده می‌ماند.
 
 ```bash
 %%bash
@@ -179,16 +183,30 @@ source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env
 bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 03-source bash <<'SH'
 set -euo pipefail
 REV=f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1
-if [ ! -d "$ICEFALL/.git" ]; then
-  test ! -e "$ICEFALL"
-  git clone --filter=blob:none --no-checkout https://github.com/k2-fsa/icefall.git "$ICEFALL"
-  git -C "$ICEFALL" fetch --no-tags origin "$REV"
-  git -C "$ICEFALL" checkout --detach "$REV"
+if [ ! -d "$ICEFALL_SEED/.git" ]; then
+  test ! -e "$ICEFALL_SEED"
+  git clone --filter=blob:none --no-checkout https://github.com/k2-fsa/icefall.git "$ICEFALL_SEED"
+  git -C "$ICEFALL_SEED" fetch --no-tags origin "$REV"
+  git -C "$ICEFALL_SEED" -c core.symlinks=true -c core.filemode=true checkout --detach "$REV"
 fi
-test "$(git -C "$ICEFALL" rev-parse HEAD)" = "$REV"
+python "$PROJECT/scripts/surt_libricss_eval/source_checkout.py" "$ICEFALL_SEED" "$ICEFALL" "$RUN"
 python "$PROJECT/scripts/surt_libricss_eval/source.py" "$ICEFALL" "$RUN"
 SH
 ```
+
+### بازیابی شکست 203858-0fa879
+
+خطای سلول ۳ در این run نشان داد نمایش ۱۴۳۶ symlink به محتوای واقعیِ موردانتظار Git
+نمی‌رسد؛ اختلاف صرف permission نیست. منشأ دقیق این تغییر filesystem از لاگ معلوم نیست.
+حذف guard یا پذیرفتن فایل‌های link-text راه درست نیست؛ کد decoder ممکن است قابل import
+نباشد. سلول ۳ جدید از objectهای همان SHA checkout تازه می‌سازد و مسیرهای قبلی را حفظ
+می‌کند. فایل `source-checkout.json` مسیر دقیق checkout جدید را ثبت می‌کند و env همهٔ
+مراحل بعدی را به همان مسیر می‌برد.
+
+در همین session: فقط سلول **۱۰** run فعلی را آرشیو کنید. سپس اصلاحات را push، SHA جدید
+را در سلول **۱** وارد و اجرا کنید؛ بعد **۳، ۳ج، ۴، ۵، ۶، ۷، ۸، ۹، ۱۰**. ۲ و ۳ب در
+صورت موفقیت قبلی نیاز به تکرار ندارند. dataset و cache مدل دست‌نخورده‌اند. لازم نیست
+پوشهٔ Icefall قدیمی، markerها یا ledger را دستی پاک یا جابه‌جا کنید.
 
 ## سلول ۳ب — دریافت مستقیم وزن و tokenizer رسمی در session تازه
 
@@ -506,7 +524,8 @@ printf 'Full Git representation summary: %s\n' "$REPORT"
 sed -n '1,12p' "$REPORT"
 ```
 
-سپس سلول‌های ۹ و ۱۰ اجرای قبلی را برای حفظ شکست و آرشیو اجرا کنید. پس از push اصلاح و
+برای شکست سلول ۳ فقط سلول ۱۰؛ برای شکست سلول ۸ پس از فریز نمونه‌ها، سلول‌های ۹ و ۱۰
+را اجرا کنید. پس از push اصلاح و
 قرار دادن SHA تازه در سلول ۱، در همین session دارای محیط و مدل آماده، ترتیب
 **۱، ۳، ۳ج، ۴، ۵، ۶، ۷، ۸، ۹، ۱۰** است. ۲ و ۳ب لازم نیست تکرار شوند. سلول ۳ اکنون
 هر تغییر واقعی source را قبل از آماده‌سازی مجدد داده نشان می‌دهد. اگر آنجا اختلاف **محتوای** فایل Python
@@ -555,6 +574,12 @@ hash فایل‌های پین‌شده شکایت نکرده بود. این ال
 موفقیت مراحل بعدی مدل نیست؛ هیچ مدل یا تستی محلی اجرا نشده است.
 
 ## سلول ۹ — scoring، CSV، گزارش فارسی و index شنیداری
+
+**شکست پیش از سلول ۶:** هیچ selection فریز نشده و امتیاز WER معنی ندارد. برای حفظ
+شواهد فقط سلول **۱۰** کافی است. سلول ۹ اکنون در نبود `selection-seal.json` با پیام
+`Scoring SKIPPED` و بدون ساخت عدد یا فایل metrics پایان می‌یابد؛ نبود انتخاب، FileNotFoundError
+نخواهد داد. **شکست پس از فریز انتخاب، مانند load مدل در سلول ۸:** ابتدا ۹ و سپس ۱۰ را
+اجرا کنید تا تمام referenceها با وضعیت failure در مخرج بمانند.
 
 حتی اگر load مدل یا اجرای یک نمونه شکست خورد، این سلول را اجرا کنید. نبود prediction
 با status=failed و دو branch خالی امتیاز می‌گیرد؛ شکست بی‌صدا از denominator حذف نمی‌شود.
