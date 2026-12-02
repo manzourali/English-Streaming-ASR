@@ -51,9 +51,9 @@ def main():
         if not matches:
             event = record_blocker(args.run / 'asset-blocker.json', dict(status='BLOCKED_OFFICIAL_BASE_ASSETS',
                   checked_candidates=checks,
-                  reason='Mount/recover exp/surt_base/pretrained.pt and data/lang_bpe_500/{bpe.model,tokens.txt} with 1A hashes. Mini Persian checkpoint is ineligible. Downloads disabled.'))
+                  reason='Run cell 3b or mount/recover exp/surt_base/pretrained.pt and data/lang_bpe_500/{bpe.model,tokens.txt} with 1A hashes. Mini Persian checkpoint is ineligible. Discovery itself never downloads.'))
             raise SystemExit(f'BLOCKED: official English Base weights/tokenizer missing or hash-mismatched. '
-                             f'Mount/recover the three 1A assets; no download was attempted. '
+                             f'Run cell 3b or mount/recover the three 1A assets; discovery did not download. '
                              f'Candidate details: {event}. Previous blocker preserved.')
         record_input(args.run / 'assets.json', dict(path=str(matches[0]), matching_directories=len(matches),
                                            model_type='official base; not adapted', fresh_network_bytes=0))

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "scope": "official English Base weights/tokenizer only; no dataset download",
+  "cumulative_payload_reservation_bytes": 268435456,
+  "invocation_seconds": 600,
+  "request_timeout_seconds": 30,
+  "asset_bytes": {
+    "exp/surt_base/pretrained.pt": 106944796,
+    "data/lang_bpe_500/bpe.model": 244865,
+    "data/lang_bpe_500/tokens.txt": 5048
+  }
+}

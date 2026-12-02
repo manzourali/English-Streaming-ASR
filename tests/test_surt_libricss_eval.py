@@ -103,6 +103,38 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(len(first), 1)
 
 
+class AssetAcquisitionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        kaggle_only()
+
+    def test_failed_transfer_reservation_survives_reopen(self):
+        from download_model import reserve
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'ledger.jsonl'
+            with path.open('x+') as stream:
+                self.assertEqual(reserve(stream, 'fixture', 6, 10), 6)
+            # Simulated request failure: no completion, but its charge persists.
+            original = path.read_bytes()
+            with path.open('a+') as stream:
+                with self.assertRaises(RuntimeError):
+                    reserve(stream, 'retry', 6, 10)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_corrupt_weight_ledger_is_not_reset(self):
+        from download_model import reserve
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'ledger.jsonl'
+            with path.open('x+') as stream:
+                reserve(stream, 'fixture', 6, 20)
+            record = json.loads(path.read_text())
+            record['reserved_payload_bytes'] = 0
+            path.write_text(json.dumps(record) + '\n')
+            with path.open('a+') as stream:
+                with self.assertRaises(RuntimeError):
+                    reserve(stream, 'retry', 6, 20)
+
+
 class PackagingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

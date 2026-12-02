@@ -23,6 +23,7 @@ def init(run):
     run.mkdir(parents=True)
     (run / 'logs').mkdir()
     sources = {'config.json': ROOT / 'configs/surt_libricss_eval/evaluation.json',
+               'model-download.json': ROOT / 'configs/surt_libricss_eval/model-download.json',
                'pins.json': ROOT / 'configs/surt_libricss_eval/pins.json',
                'base-pins.json': ROOT / 'configs/surt_base/pins.json'}
     for name, path in sources.items():
@@ -37,6 +38,7 @@ def init(run):
              ROOT / 'configs/surt_base/requirements-kaggle.txt',
              ROOT / 'configs/surt_base/pins.json',
              ROOT / 'configs/surt_libricss_eval/evaluation.json',
+             ROOT / 'configs/surt_libricss_eval/model-download.json',
              ROOT / 'configs/surt_libricss_eval/pins.json',
              ROOT / 'configs/surt_libricss_eval/source-evidence.json',
              ROOT / 'configs/surt_libricss_eval/requirements-extra.txt',
@@ -51,7 +53,7 @@ def init(run):
         shutil.copyfile(p, dest)
     write(run / 'run.json', dict(project_commit=commit, run_id=run.name,
           phase='English LibriCSS evaluation', gate_2='UNCHANGED_OPEN',
-          network_policy='zero dataset and weight network requests; private/cache only'))
+          network_policy='zero dataset network; official Base assets may be fetched under model-download.json and separate persistent weight ledger'))
     # Persistent across attempts, never reset/delete it to bypass a failed run.
     cache = run.parent.parent / 'cache'
     cache.mkdir(exist_ok=True)
@@ -70,7 +72,7 @@ def init(run):
         previous = '0' * 64
     record = dict(run_id=run.name, previous_sha256=previous, project_commit=commit,
                   network_bytes=0, requests=0, historical_input_transfer_bytes=None,
-                  policy='this process only; no downloader; private input provisioning/prior acquisition not measured')
+                  policy='initialization process only; model traffic tracked in weight-download-ledger.jsonl; prior input provisioning not measured')
     record['entry_sha256'] = hashlib.sha256(__import__('json').dumps(record, sort_keys=True).encode()).hexdigest()
     with ledger.open('a') as stream:
         stream.write(__import__('json').dumps(record, sort_keys=True) + '\n')
@@ -78,7 +80,7 @@ def init(run):
         os.fsync(stream.fileno())
     write(run / 'ledger-checkpoint.json', dict(path=str(ledger), sha256=sha256(ledger),
                                              network_bytes=0, requests=0))
-    print(f'Initialized fresh {run.name}; dataset/weight network cap 0 bytes; {run}')
+    print(f'Initialized fresh {run.name}; dataset network cap 0; official model download has a separate bounded ledger; {run}')
 
 
 def extract(run):
@@ -296,7 +298,7 @@ def archive(run, assets=None):
     write(status_path, dict(phase='English LibriCSS evaluation', artifacts_present=presence,
           technical_acceptance='REVIEW_REQUIRED; presence is not a passed gate',
           recognition_quality='UNREVIEWED', paper_reproduction=False, gate_2='UNCHANGED_OPEN'))
-    public = ['config.json', 'pins.json', 'base-pins.json', 'code-hashes.json',
+    public = ['config.json', 'model-download.json', 'pins.json', 'base-pins.json', 'code-hashes.json',
               'run.json', 'selection-report.json', 'extraction-completed.json',
               'inference-completed.json', 'summary.json', 'results.csv', 'report.fa.md',
               'tests-passed.json']

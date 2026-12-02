@@ -22,11 +22,13 @@ fetch و checkout می‌کند و در run ثبت می‌کند. تا پیش ا
 
 - یک input خصوصی استخراج‌شدهٔ رسمی LibriCSS با `provenance.json` طبق قرارداد؛ نبود آن
   مانع داده است. downloader کامل Lhotse/Google Drive اجرا نمی‌شود.
-- سه asset رسمی انگلیسی با hashهای 1A، در cache موفق قدیمی یا input خصوصی. بستهٔ کوچک
-  review وزن ندارد و برای این کار کافی نیست. وزن فارسی mini پذیرفته نیست.
+- سه asset رسمی انگلیسی با hashهای 1A: در session تازه سلول **۳ب** آن‌ها را مستقیم دریافت
+  می‌کند؛ cache معتبر قبلی نیز بازاستفاده می‌شود. اجرای هیچ سلول از فاز 1A لازم نیست.
 - GPU تکی؛ همان محیط Python 3.12.10 و freeze قبلی. session تازه محیط را از pinها می‌سازد.
 
-سقف‌های dataset/weight network=0، source=4GiB، metadata=16MiB، disk فاز=4GiB،
+سقف شبکهٔ **داده** صفر است؛ دانلود وزن/tokenizer در سلول ۳ب حساب جدا دارد: سقف تجمعی
+۲۵۶MiB برای رزرو payload و ۶۰۰ثانیه برای هر اجرا، در `model-download.json`. سقف‌های
+source=4GiB، metadata=16MiB، disk فاز=4GiB،
 inventory=600s، inference=1800s و حداکثر ۲۸ crop/۱۶۸۰ثانیه در config صریح‌اند. download
 code/dependency از این حساب صفر شبکهٔ داده جداست. corpus کامل ۶٬۴۰۷٬۲۹۷٬۶۳۷ بایت ZIP
 مشاهده‌شده دارد و فضای استخراج کامل احراز نشده؛ خارج از پیش‌فرض است.
@@ -186,6 +188,54 @@ test "$(git -C "$ICEFALL" rev-parse HEAD)" = "$REV"
 python "$PROJECT/scripts/surt_libricss_eval/source.py" "$ICEFALL" "$RUN"
 SH
 ```
+
+## سلول ۳ب — دریافت مستقیم وزن و tokenizer رسمی در session تازه
+
+در notebook تازه Internet را در تنظیمات Kaggle فعال کنید و سلول‌های ۱، ۲ و ۳ همین
+راهنما را اجرا کنید؛ سپس این سلول را اجرا کنید. تنها تنظیم دستی کد، SHA کامیت در سلول ۱
+است. نیازی به اجرای ران‌بوک 1A، نصب dependency تازه یا انتخاب checkpoint نیست.
+
+این مرحله فقط سه فایل زیر را از revision ثابت رسمی دریافت می‌کند؛ مدل load نمی‌شود:
+
+```text
+/kaggle/working/surt-libricss-eval/cache/model/exp/surt_base/pretrained.pt
+/kaggle/working/surt-libricss-eval/cache/model/data/lang_bpe_500/bpe.model
+/kaggle/working/surt-libricss-eval/cache/model/data/lang_bpe_500/tokens.txt
+```
+
+حجم مجموع فایل‌ها **۱۰۷٬۱۹۴٬۷۰۹ بایت، حدود ۱۰۲٫۲۳MiB** است. هر فایل فقط پس از تطبیق
+اندازه و SHA256 پین‌شده نام نهایی می‌گیرد. فایل معتبر موجود دوباره دریافت نمی‌شود؛ فایل
+موجود با hash متفاوت overwrite نمی‌شود. سقف دیسک فاز و فضای آزاد هم پیش از دریافت بررسی
+می‌شوند. این سلول LibriCSS، دادهٔ LibriSpeech یا وزن فارسی را دریافت نمی‌کند.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 03b-official-model bash <<'SH'
+set -euo pipefail
+if python "$PROJECT/scripts/surt_libricss_eval/inputs.py" assets "$RUN"; then
+  printf 'Existing official Base assets verified; download skipped.\n'
+else
+  printf 'Preparing bounded download of the three pinned official English assets.\n'
+  timeout --signal=TERM --kill-after=15s 630s \
+    python "$PROJECT/scripts/surt_libricss_eval/download_model.py" "$RUN"
+  python "$PROJECT/scripts/surt_libricss_eval/inputs.py" assets "$RUN"
+fi
+SH
+```
+
+فایل `cache/weight-download-ledger.jsonl` **پیش از هر request** کل اندازهٔ مورد انتظار
+به‌اضافهٔ یک بایت را رزرو می‌کند؛ شکست یا قطع kernel این رزرو را پس نمی‌گیرد. مجموع رزرو
+در تمام تلاش‌ها حداکثر ۲۵۶MiB است؛ این حساب محافظه‌کارانهٔ payload است و سربار HTTP/TLS
+را اندازه نمی‌گیرد. retry و Range resume خودکار وجود ندارد. ledger، marker و partialهای
+ناموفق را پاک نکنید؛ در سقف/خطا سلول ۱۰ را اجرا و restart خصوصی را حفظ کنید. URL موقت،
+cookie و header ذخیره یا چاپ نمی‌شوند. دانلود موفقِ سه فایل و مسیر دقیقشان در log و
+`model-download-*.json` ثبت می‌شود. ثبت discovery اولیهٔ ناموفق فقط سابقه است و پس از
+موفقیت دریافت، اجرای سلول ۴ را متوقف نمی‌کند.
+
+در پایان این سلول باید پیام `Official Base/tokenizer hashes verified` ببینید. بعد سلول ۴
+را اجرا کنید؛ **ورودی خصوصی LibriCSS همچنان لازم است** و جدا بررسی می‌شود.
 
 ## سلول ۴ — ورودی خصوصی واقعی و assetهای رسمی موجود
 
