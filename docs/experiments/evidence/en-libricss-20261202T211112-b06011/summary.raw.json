@@ -1,0 +1,289 @@
+{
+  "phase": "English LibriCSS evaluation",
+  "primary_metric": "ORC-WER",
+  "scoring_status": "completed",
+  "all_samples_decoded": true,
+  "technical_pipeline": "completed_requires_review",
+  "recognition_quality": "requires listening and transcript review",
+  "paper_reproduction": false,
+  "checkpoint_type": "official SURT Base, not adapted",
+  "gate_2": "UNCHANGED_OPEN",
+  "total_samples": 28,
+  "statuses": {
+    "ok": 28
+  },
+  "empty_branches_including_failure_fallback": 4,
+  "groups": {
+    "all": {
+      "samples": 28,
+      "audio_seconds": 513.7884369999999,
+      "statuses": {
+        "ok": 28
+      },
+      "orc": {
+        "errors": 341,
+        "substitutions": 152,
+        "deletions": 92,
+        "insertions": 97,
+        "words": 1609,
+        "wer": 0.21193287756370416,
+        "scored_samples": 28,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      },
+      "pi": {
+        "errors": 680,
+        "substitutions": 207,
+        "deletions": 234,
+        "insertions": 239,
+        "words": 1609,
+        "wer": 0.4226227470478558,
+        "scored_samples": 28,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      }
+    },
+    "overlap": {
+      "samples": 24,
+      "audio_seconds": 399.56031299999995,
+      "statuses": {
+        "ok": 24
+      },
+      "orc": {
+        "errors": 320,
+        "substitutions": 136,
+        "deletions": 90,
+        "insertions": 94,
+        "words": 1335,
+        "wer": 0.2397003745318352,
+        "scored_samples": 24,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      },
+      "pi": {
+        "errors": 447,
+        "substitutions": 195,
+        "deletions": 124,
+        "insertions": 128,
+        "words": 1335,
+        "wer": 0.3348314606741573,
+        "scored_samples": 24,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      }
+    },
+    "controls": {
+      "samples": 4,
+      "audio_seconds": 114.22812399999998,
+      "statuses": {
+        "ok": 4
+      },
+      "orc": {
+        "errors": 21,
+        "substitutions": 16,
+        "deletions": 2,
+        "insertions": 3,
+        "words": 274,
+        "wer": 0.07664233576642336,
+        "scored_samples": 4,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      },
+      "pi": {
+        "errors": 233,
+        "substitutions": 12,
+        "deletions": 110,
+        "insertions": 111,
+        "words": 274,
+        "wer": 0.8503649635036497,
+        "scored_samples": 4,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      }
+    },
+    "OV10": {
+      "samples": 6,
+      "audio_seconds": 101.45937399999988,
+      "statuses": {
+        "ok": 6
+      },
+      "orc": {
+        "errors": 50,
+        "substitutions": 27,
+        "deletions": 7,
+        "insertions": 16,
+        "words": 329,
+        "wer": 0.1519756838905775,
+        "scored_samples": 6,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      },
+      "pi": {
+        "errors": 106,
+        "substitutions": 45,
+        "deletions": 26,
+        "insertions": 35,
+        "words": 329,
+        "wer": 0.3221884498480243,
+        "scored_samples": 6,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      }
+    },
+    "OV20": {
+      "samples": 6,
+      "audio_seconds": 97.88706400000007,
+      "statuses": {
+        "ok": 6
+      },
+      "orc": {
+        "errors": 53,
+        "substitutions": 33,
+        "deletions": 10,
+        "insertions": 10,
+        "words": 295,
+        "wer": 0.17966101694915254,
+        "scored_samples": 6,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      },
+      "pi": {
+        "errors": 72,
+        "substitutions": 38,
+        "deletions": 17,
+        "insertions": 17,
+        "words": 295,
+        "wer": 0.2440677966101695,
+        "scored_samples": 6,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      }
+    },
+    "OV30": {
+      "samples": 6,
+      "audio_seconds": 110.916187,
+      "statuses": {
+        "ok": 6
+      },
+      "orc": {
+        "errors": 129,
+        "substitutions": 41,
+        "deletions": 43,
+        "insertions": 45,
+        "words": 379,
+        "wer": 0.3403693931398417,
+        "scored_samples": 6,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      },
+      "pi": {
+        "errors": 175,
+        "substitutions": 77,
+        "deletions": 48,
+        "insertions": 50,
+        "words": 379,
+        "wer": 0.46174142480211083,
+        "scored_samples": 6,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      }
+    },
+    "OV40": {
+      "samples": 6,
+      "audio_seconds": 89.297688,
+      "statuses": {
+        "ok": 6
+      },
+      "orc": {
+        "errors": 88,
+        "substitutions": 35,
+        "deletions": 30,
+        "insertions": 23,
+        "words": 332,
+        "wer": 0.26506024096385544,
+        "scored_samples": 6,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      },
+      "pi": {
+        "errors": 94,
+        "substitutions": 35,
+        "deletions": 33,
+        "insertions": 26,
+        "words": 332,
+        "wer": 0.28313253012048195,
+        "scored_samples": 6,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      }
+    },
+    "0L": {
+      "samples": 2,
+      "audio_seconds": 72.10768700000004,
+      "statuses": {
+        "ok": 2
+      },
+      "orc": {
+        "errors": 17,
+        "substitutions": 12,
+        "deletions": 2,
+        "insertions": 3,
+        "words": 159,
+        "wer": 0.1069182389937107,
+        "scored_samples": 2,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      },
+      "pi": {
+        "errors": 139,
+        "substitutions": 8,
+        "deletions": 65,
+        "insertions": 66,
+        "words": 159,
+        "wer": 0.8742138364779874,
+        "scored_samples": 2,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      }
+    },
+    "0S": {
+      "samples": 2,
+      "audio_seconds": 42.12043699999994,
+      "statuses": {
+        "ok": 2
+      },
+      "orc": {
+        "errors": 4,
+        "substitutions": 4,
+        "deletions": 0,
+        "insertions": 0,
+        "words": 115,
+        "wer": 0.034782608695652174,
+        "scored_samples": 2,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      },
+      "pi": {
+        "errors": 94,
+        "substitutions": 4,
+        "deletions": 45,
+        "insertions": 45,
+        "words": 115,
+        "wer": 0.8173913043478261,
+        "scored_samples": 2,
+        "na_samples": 0,
+        "aggregation": "sum(errors)/sum(reference words), including failed decode as empty"
+      }
+    }
+  },
+  "both_speech_recognized": "UNREVIEWED: two nonempty branches do not establish this",
+  "speaker_diarization": false,
+  "word_timestamps": false,
+  "limitations": [
+    "reference segmentation",
+    "seeded availability-biased small subset",
+    "not adapted model/paper protocol",
+    "failures counted as empty hypotheses",
+    "branch identities are not persistent speakers"
+  ]
+}

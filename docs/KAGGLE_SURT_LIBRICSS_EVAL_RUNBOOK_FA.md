@@ -1,5 +1,12 @@
 # راهنمای مستقل Kaggle: English LibriCSS evaluation
 
+**وضعیت در ۲۰۲۶-۱۲-۰۳: هدف فنی محدود این فاز پذیرفته شد.** اجرای
+`en-libricss-20261202T211112-b06011` شامل ۲۸ decode موفق و صفر شکست بود؛ در تمام ۲۴
+نمونهٔ هم‌پوشان دو شاخهٔ متنی غیرخالی تولید شد. کاربر صوت/متن را بازبینی و این دامنه
+را صریحاً تأیید کرد. ORC-WER کل ۲۱٫۱۹٪ و هم‌پوشان‌ها ۲۳٫۹۷٪ است.
+[گزارش پذیرش و حدود شواهد](experiments/surt_libricss_eval_review_2026-12-03.md).
+این راهنما برای بازتولید تازه است؛ برای نهایی‌کردن همین هدف نیازی به اجرای مجدد نیست.
+
 این فاز برای ارزیابی انگلیسی checkpoint رسمی **SURT Base آزمون 1A** است؛ ادامهٔ مرحلهٔ ۳
 فارسی، آموزش یا بستن gate مرحلهٔ ۲ نیست. اجرا، تست، دریافت و پردازش صوت و بارگذاری وزن
 فقط در Kaggle انجام می‌شوند. هیچ مرحلهٔ پذیرفته‌شدهٔ قبلی دوباره اجرا نمی‌شود.
@@ -10,7 +17,7 @@
 whole-file B=1/FP32 با chunk=32 و left chunks=4، modified_beam_search با beam=4.
 این اجرا packet-by-packet زنده، diarization یا بازتولید عدد مقاله نیست.
 
-## پیش‌نیاز واقعی؛ هنوز نتیجهٔ اجرا وجود ندارد
+## پیش‌نیازهای بازتولید در attempt تازه
 
 کاربر ابتدا تغییرات را commit و push می‌کند. SHA نهایی اکنون قابل پیش‌بینی نیست.
 در ابتدای سلول ۱، مقدار `PROJECT_COMMIT` را با **SHA کامل ۴۰حرفی همان commit push‌شده**
@@ -449,88 +456,8 @@ bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 07-extraction \
 
 ## سلول ۸ — inference واقعی strict، warmup و منابع
 
-سلول ۸ برای هر Run ID فقط یک inference attempt ثبت می‌کند. کلیک مجدد:
-
-- اگر قبلاً شکست خورده باشد، همان **علت شکست اولیه** و مسیر `inference-failure.json`
-  نمایش داده می‌شود و مدل دوباره load نمی‌شود؛
-- اگر تمام شده باشد، شمار موفق/ناموفق قبلی نمایش داده می‌شود و decode تکرار نمی‌شود؛
-- اگر فقط marker شروع وجود داشته باشد، اجرای هم‌زمان/قطع‌شده گزارش می‌شود؛ اجرای دوم
-  آغاز نمی‌شود.
-
-فایل `inference-started.json` را حذف نکنید. وجود آن به معنی موفقیت یا رسیدن به مدل
-نیست. خطای قدیمی `FileExistsError` در همین فایل، خطای **تکرار سلول** بود و نمی‌گفت
-اجرای اول چرا شکست خورده است. ابتدا این سلول خواندنی را در همان session اجرا کنید؛
-به تغییر SHA، نصب یا بارگذاری مدل نیاز ندارد:
-
-```bash
-%%bash
-set -euo pipefail
-RUN="$(cat /kaggle/working/surt-libricss-eval/active-run.txt)"
-python3 - "$RUN" <<'PY'
-import json,sys
-from pathlib import Path
-run=Path(sys.argv[1])
-print('Run:',run)
-failure=run/'inference-failure.json'
-completed=run/'inference-completed.json'
-if failure.is_file():
-    data=json.loads(failure.read_text())
-    print('Original failure type:',data.get('error_type'))
-    print('Original failure reason:',data.get('reason'))
-    print('Evidence:',failure)
-elif completed.is_file():
-    print('Existing result:',completed.read_text().strip())
-else:
-    print('Started:',(run/'inference-started.json').exists())
-    print('No terminal report. Inspect the first 08-inference log; execution may still be running or was interrupted.')
-    print('Logs:',run/'logs')
-PY
-```
-
-علت اولیه باید بررسی شود؛ ساخت run تازه به‌تنهایی خطای مدل/محیط را رفع نمی‌کند. پس از
-رفع آن، نتیجهٔ قبلی با ۹/۱۰ حفظ و attempt تازه ساخته شود. صرفاً برای نمایش این تشخیص
-لازم نیست مراحل داده را تکرار کنید. با تغییر کد، snapshot/hash اجرای قبلی را بازنویسی
-نکنید؛ تلاش واقعی بعدی باید از SHA جدید و Run ID جدید باشد.
-
-Hash سه asset انگلیسی، نسخهٔ محیط و سورس واقعی نصب‌شده، معماری، هویت tokenها و کل
-missing/unexpected/shape keys قبل از decode بررسی می‌شوند. checkpoint واقعی strict=True
-load می‌شود؛ FP32 و TF32 غیرفعال است. تغییر checkpoint یا decoder، config/نام/pin مستقل
-و تصمیم پیش از test می‌خواهد؛ انتخاب بهترین روش پس از مشاهدهٔ نتیجه مجاز نیست.
-
-کنترل مشترک source در سلول‌های ۳ و ۸ اجرا می‌شود و گزارش یکتای
-`icefall-worktree-audit-*.json` می‌سازد. SHA کامیت، فهرست دقیق فایل‌های tracked تغییرکرده،
-mode اصلی/فعلی، فایل‌های untracked مسدودشده و hashهای نامنطبق در آن هستند. تنها تغییر
-**محتوای کد** مجاز، patch دقیق sampler است. تفاوت executable bit یا تبدیل symlink
-پین‌شده به کپی فقط وقتی پذیرفته می‌شود که بایت مؤثر فایل با blob همان HEAD پین‌شده
-مطابق باشد. مقصد symlinkها در خود Git resolve می‌شود؛ برای لینکِ پوشه، تمام فایل‌های
-موردانتظار بررسی می‌شوند و فایل اضافه پذیرفته نمی‌شود. به محض اختلاف واقعی کد، مسیر
-خارج checkout، لینک تازه/نامعتبر یا فایل اجرایی untracked اجرا مسدود می‌شود. هیچ
-`core.filemode=false`، تغییر global Git، chmod، reset یا بازنویسی سورس برای عبور از gate
-انجام نمی‌شود. این سازگاری با نمایش filesystem، آزادکردن تغییرات کد نیست. گزارش‌های
-غیرقابل‌اجرای `.log/.json/.csv/.txt` تا مجموع ۱۶MiB با hash ثبت می‌شوند و علت رد source
-نیستند؛ محتویات آن‌ها وارد مدل نمی‌شوند. هیچ فایل یا تغییری خودکار حذف/reset نمی‌شود.
-
-اگر اجرای قبلی در بررسی source متوقف شد، ابتدا همین سلول خواندنی را در همان session
-اجرا کنید تا بدون بارگذاری مدل، نام فایل‌های واقعی مشخص شود. این سلول تغییری در کد یا
-snapshot اجرای قبلی نمی‌دهد:
-
-```bash
-%%bash
-set -euo pipefail
-RUN="$(cat /kaggle/working/surt-libricss-eval/active-run.txt)"
-REPORT="$RUN/logs/icefall-mode-summary-$(date -u +%s)-$$.log"
-git -C /kaggle/working/surt-libricss-eval/icefall diff --summary HEAD > "$REPORT"
-printf 'Full Git representation summary: %s\n' "$REPORT"
-sed -n '1,12p' "$REPORT"
-```
-
-برای شکست سلول ۳ فقط سلول ۱۰؛ برای شکست سلول ۸ پس از فریز نمونه‌ها، سلول‌های ۹ و ۱۰
-را اجرا کنید. پس از push اصلاح و
-قرار دادن SHA تازه در سلول ۱، در همین session دارای محیط و مدل آماده، ترتیب
-**۱، ۳، ۳ج، ۴، ۵، ۶، ۷، ۸، ۹، ۱۰** است. ۲ و ۳ب لازم نیست تکرار شوند. سلول ۳ اکنون
-هر تغییر واقعی source را قبل از آماده‌سازی مجدد داده نشان می‌دهد. اگر آنجا اختلاف **محتوای** فایل Python
-یا مسیر ناشناخته‌ای گزارش شد، همان مسیرها باید بررسی شوند؛ با حذف فایل‌ها، دستکاری
-hash یا `git reset --hard` کنترل را دور نزنید. cache، ledger و outputهای قبلی حفظ شوند.
+**تنها بلوک اجرای این مرحله همین بلوک زیر است.** آن را پس از موفقیت سلول ۷ اجرا کنید.
+بلوک‌های تشخیصی در ضمیمهٔ انتهای راهنما هستند و مدل را اجرا نمی‌کنند.
 
 ```bash
 %%bash
@@ -555,23 +482,11 @@ effort بین فراخوانی‌ها اعمال می‌شوند. OOM/timeout/de
 این زمان مرز کلمه نیست؛ oracle scorer و زمان مرجع در فایل‌های جدا و با برچسب جدا هستند.
 هیچ خروجی waveform جداسازی‌شده‌ای تولید نمی‌شود.
 
-### نتیجهٔ بررسی خطای اجرای 195014-52daae
-
-فایل `outputs/temp/inference-failure.json` ارائه‌شدهٔ کاربر نشان داد guard روی ۲۳۹۱ مسیر
-tracked متوقف شده است: ۱۴۳۶ symlink مطابق نوع ثبت‌شده در Git پین‌شده، ۹۵۴ فایل با
-mode اصلی 100755، و فایل sampler با mode اصلی 100644. متن خطا از untracked یا اختلاف
-hash فایل‌های پین‌شده شکایت نکرده بود. این الگو با تغییر representation/permission
-سازگار است؛ فایل خطا به‌تنهایی علت اعمال آن تغییرات را ثابت نمی‌کند. guard جدید محتوای
-بایت‌ها را در Kaggle بررسی می‌کند تا این فرض واقعاً تأیید یا رد شود؛ فقط تشخیص permission
-از روی نام فایل‌ها مبنای پذیرش نیست. `FileExistsError` بعدی، خطای تکرار attempt بود.
-
-تمام تغییرات فعلیِ audit و جلوگیری از تکرار inference را **در یک commit** push کنید.
-ابتدا اجرای قدیمی را با ۹/۱۰ حفظ کنید. در همان session آماده، با SHA جدید از سلول ۱
-یک run تازه بسازید، سپس **۳، ۳ج، ۴، ۵، ۶، ۷، ۸، ۹، ۱۰**. ۲ و ۳ب لازم نیست تکرار شوند.
-در صورت موفقیت سلول ۳، پیام `Icefall source verified by pinned content` می‌آید. اگر هنوز
-مسدود شد، پیام کوتاه حداکثر چند مسیر واقعاً نامنطبق را نشان می‌دهد و جزئیات کامل در JSON
-همان audit باقی می‌ماند؛ اصل خطا با فهرست هزاران نام پوشانده نمی‌شود. این اصلاح تضمین
-موفقیت مراحل بعدی مدل نیست؛ هیچ مدل یا تستی محلی اجرا نشده است.
+پایان موفق باید پیام `Inference: N completed, M failed` و فایل
+`inference-completed.json` ایجاد کند؛ شمار failed را بررسی کنید. عبارت `Completed`
+سلول به‌تنهایی کافی نیست، چون شکست تک‌نمونه‌ها ممکن است در گزارش ثبت و سپس runner
+پایان یافته باشد. `Started: False` در ابزار تشخیصی یعنی هنوز inference آغاز نشده است؛
+نشانهٔ موفقیت یا الزاماً قطع‌شدن مدل نیست.
 
 ## سلول ۹ — scoring، CSV، گزارش فارسی و index شنیداری
 
@@ -663,3 +578,118 @@ dataset خصوصیِ دارای شرایط معتبر بازیابی کنید؛ 
 محدودیت را گزارش کنید. تشخیص شنیداری «هر دو گفتار دیده شده‌اند» ابتدا UNREVIEWED است؛
 runner آن را از وجود دو branch نتیجه نمی‌گیرد. هیچ نتیجهٔ این فاز gate مرحلهٔ ۲ فارسی
 را نمی‌بندد یا اجازهٔ آموزش/مرحلهٔ ۳/FastMSS نمی‌دهد.
+
+
+## ضمیمهٔ اختیاری — تشخیص شکست؛ این بلوک‌ها inference نیستند
+
+این ضمیمه فقط هنگام بررسی خطا استفاده می‌شود. در اجرای عادی، بلوک اصلی سلول ۸ را
+اجرا کنید. برای شکست قبل از فریز نمونه‌ها، فقط سلول ۱۰ لازم است؛ بعد از فریز، ۹ و ۱۰.
+
+سلول ۸ برای هر Run ID فقط یک inference attempt ثبت می‌کند. کلیک مجدد:
+
+- اگر قبلاً شکست خورده باشد، همان **علت شکست اولیه** و مسیر `inference-failure.json`
+  نمایش داده می‌شود و مدل دوباره load نمی‌شود؛
+- اگر تمام شده باشد، شمار موفق/ناموفق قبلی نمایش داده می‌شود و decode تکرار نمی‌شود؛
+- اگر فقط marker شروع وجود داشته باشد، اجرای هم‌زمان/قطع‌شده گزارش می‌شود؛ اجرای دوم
+  آغاز نمی‌شود.
+
+فایل `inference-started.json` را حذف نکنید. وجود آن به معنی موفقیت یا رسیدن به مدل
+نیست. خطای قدیمی `FileExistsError` در همین فایل، خطای **تکرار سلول** بود و نمی‌گفت
+اجرای اول چرا شکست خورده است. ابتدا این سلول خواندنی را در همان session اجرا کنید؛
+به تغییر SHA، نصب یا بارگذاری مدل نیاز ندارد:
+
+```bash
+%%bash
+set -euo pipefail
+RUN="$(cat /kaggle/working/surt-libricss-eval/active-run.txt)"
+python3 - "$RUN" <<'PY'
+import json,sys
+from pathlib import Path
+run=Path(sys.argv[1])
+print('Run:',run)
+failure=run/'inference-failure.json'
+completed=run/'inference-completed.json'
+if failure.is_file():
+    data=json.loads(failure.read_text())
+    print('Original failure type:',data.get('error_type'))
+    print('Original failure reason:',data.get('reason'))
+    print('Evidence:',failure)
+elif completed.is_file():
+    print('Existing result:',completed.read_text().strip())
+else:
+    started=(run/'inference-started.json').exists()
+    print('Started:',started)
+    print('No terminal report: inspect the inference log (running/interrupted).' if started else 'Inference has not started: run the actual cell 8 block.')
+    print('Logs:',run/'logs')
+PY
+```
+
+علت اولیه باید بررسی شود؛ ساخت run تازه به‌تنهایی خطای مدل/محیط را رفع نمی‌کند. پس از
+رفع آن، نتیجهٔ قبلی با ۹/۱۰ حفظ و attempt تازه ساخته شود. صرفاً برای نمایش این تشخیص
+لازم نیست مراحل داده را تکرار کنید. با تغییر کد، snapshot/hash اجرای قبلی را بازنویسی
+نکنید؛ تلاش واقعی بعدی باید از SHA جدید و Run ID جدید باشد.
+
+Hash سه asset انگلیسی، نسخهٔ محیط و سورس واقعی نصب‌شده، معماری، هویت tokenها و کل
+missing/unexpected/shape keys قبل از decode بررسی می‌شوند. checkpoint واقعی strict=True
+load می‌شود؛ FP32 و TF32 غیرفعال است. تغییر checkpoint یا decoder، config/نام/pin مستقل
+و تصمیم پیش از test می‌خواهد؛ انتخاب بهترین روش پس از مشاهدهٔ نتیجه مجاز نیست.
+
+کنترل مشترک source در سلول‌های ۳ و ۸ اجرا می‌شود و گزارش یکتای
+`icefall-worktree-audit-*.json` می‌سازد. SHA کامیت، فهرست دقیق فایل‌های tracked تغییرکرده،
+mode اصلی/فعلی، فایل‌های untracked مسدودشده و hashهای نامنطبق در آن هستند. تنها تغییر
+**محتوای کد** مجاز، patch دقیق sampler است. تفاوت executable bit یا تبدیل symlink
+پین‌شده به کپی فقط وقتی پذیرفته می‌شود که بایت مؤثر فایل با blob همان HEAD پین‌شده
+مطابق باشد. مقصد symlinkها در خود Git resolve می‌شود؛ برای لینکِ پوشه، تمام فایل‌های
+موردانتظار بررسی می‌شوند و فایل اضافه پذیرفته نمی‌شود. به محض اختلاف واقعی کد، مسیر
+خارج checkout، لینک تازه/نامعتبر یا فایل اجرایی untracked اجرا مسدود می‌شود. هیچ
+`core.filemode=false`، تغییر global Git، chmod، reset یا بازنویسی سورس برای عبور از gate
+انجام نمی‌شود. این سازگاری با نمایش filesystem، آزادکردن تغییرات کد نیست. گزارش‌های
+غیرقابل‌اجرای `.log/.json/.csv/.txt` تا مجموع ۱۶MiB با hash ثبت می‌شوند و علت رد source
+نیستند؛ محتویات آن‌ها وارد مدل نمی‌شوند. هیچ فایل یا تغییری خودکار حذف/reset نمی‌شود.
+
+اگر اجرای قبلی در بررسی source متوقف شد، ابتدا همین سلول خواندنی را در همان session
+اجرا کنید تا بدون بارگذاری مدل، نام فایل‌های واقعی مشخص شود. این سلول تغییری در کد یا
+snapshot اجرای قبلی نمی‌دهد:
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+REPORT="$RUN/logs/icefall-mode-summary-$(date -u +%s)-$$.log"
+git -C "$ICEFALL" diff --summary HEAD > "$REPORT"
+printf 'Full Git representation summary: %s\n' "$REPORT"
+sed -n '1,12p' "$REPORT"
+```
+
+برای شکست سلول ۳ فقط سلول ۱۰؛ برای شکست سلول ۸ پس از فریز نمونه‌ها، سلول‌های ۹ و ۱۰
+را اجرا کنید. پس از push اصلاح و
+قرار دادن SHA تازه در سلول ۱، در همین session دارای محیط و مدل آماده، ترتیب
+**۱، ۳، ۳ج، ۴، ۵، ۶، ۷، ۸، ۹، ۱۰** است. ۲ و ۳ب لازم نیست تکرار شوند. سلول ۳ اکنون
+هر تغییر واقعی source را قبل از آماده‌سازی مجدد داده نشان می‌دهد. اگر آنجا اختلاف **محتوای** فایل Python
+یا مسیر ناشناخته‌ای گزارش شد، همان مسیرها باید بررسی شوند؛ با حذف فایل‌ها، دستکاری
+hash یا `git reset --hard` کنترل را دور نزنید. cache، ledger و outputهای قبلی حفظ شوند.
+
+### سابقهٔ بررسی خطای اجرای 195014-52daae
+
+این بخش سابقهٔ بازیابی پیش از اجرای موفق است؛ برای run پذیرفته‌شده، دستور شروع مجدد نیست.
+
+فایل `outputs/temp/inference-failure.json` ارائه‌شدهٔ کاربر نشان داد guard روی ۲۳۹۱ مسیر
+tracked متوقف شده است: ۱۴۳۶ symlink مطابق نوع ثبت‌شده در Git پین‌شده، ۹۵۴ فایل با
+mode اصلی 100755، و فایل sampler با mode اصلی 100644. متن خطا از untracked یا اختلاف
+hash فایل‌های پین‌شده شکایت نکرده بود. این الگو با تغییر representation/permission
+سازگار است؛ فایل خطا به‌تنهایی علت اعمال آن تغییرات را ثابت نمی‌کند. guard جدید محتوای
+بایت‌ها را در Kaggle بررسی می‌کند تا این فرض واقعاً تأیید یا رد شود؛ فقط تشخیص permission
+از روی نام فایل‌ها مبنای پذیرش نیست. `FileExistsError` بعدی، خطای تکرار attempt بود.
+
+تمام تغییرات فعلیِ audit و جلوگیری از تکرار inference را **در یک commit** push کنید.
+ابتدا اجرای قدیمی را با ۹/۱۰ حفظ کنید. در همان session آماده، با SHA جدید از سلول ۱
+یک run تازه بسازید، سپس **۳، ۳ج، ۴، ۵، ۶، ۷، ۸، ۹، ۱۰**. ۲ و ۳ب لازم نیست تکرار شوند.
+در صورت موفقیت سلول ۳، پیام `Icefall source verified by pinned content` می‌آید. اگر هنوز
+مسدود شد، پیام کوتاه حداکثر چند مسیر واقعاً نامنطبق را نشان می‌دهد و جزئیات کامل در JSON
+همان audit باقی می‌ماند؛ اصل خطا با فهرست هزاران نام پوشانده نمی‌شود. این اصلاح تضمین
+موفقیت مراحل بعدی مدل نیست؛ هیچ مدل یا تستی محلی اجرا نشده است.
+
+
+نظر بازبینی اجرای موفق 211112 در گزارش پذیرش ۲۰۲۶-۱۲-۰۳ ثبت شده است. مقدارهای
+`completed_requires_review` و `UNREVIEWED` در summary/report خودکار، snapshot قبل از
+نظر شنیداری کاربرند؛ برای ثبت پذیرش، آن فایل‌های خام را ویرایش یا آزمایش را تکرار نکنید.

@@ -24,6 +24,16 @@ transfer accounting. These are preparation/coverage results, not Persian ASR
 quality. Technical evidence supports engineering planning; formal acceptance
 and training-scale quality/cost remain open.
 
+The independent English LibriCSS run `en-libricss-20261202T211112-b06011` is
+**accepted for practical two-branch English recognition** after scoring and the
+user's listening review: 28 successful decodes, zero failures, and two nonempty
+branches for all 24 overlapping samples. Overall ORC-WER is 21.19%; overlap-only
+ORC-WER is 23.97%. This uses reference segmentation and the official Base
+checkpoint; it does not establish fixed speaker identities, live streaming,
+paper reproduction or Persian quality. Persian gate 2 remains OPEN.
+
+- [Accepted English LibriCSS result and evidence limits](docs/experiments/surt_libricss_eval_review_2026-12-03.md)
+- [Independent English LibriCSS reproducibility runbook](docs/KAGGLE_SURT_LIBRICSS_EVAL_RUNBOOK_FA.md)
 - [Stage 2 result, evidence limits and project-start decision](docs/experiments/surt_pilot_2_review_2026-12-02.md)
 - [Stage 2 bounded pilot data and text runbook](docs/KAGGLE_SURT_PILOT_2_RUNBOOK_FA.md)
 - [Stage 2 source/access blockers and versioned data contract](docs/SURT_PILOT_DATA_CONTRACT_FA.md)
@@ -44,7 +54,7 @@ trained native export and the external training backend for this repository's
 wrappers are not supplied. Those missing wrappers do not block testing the
 upstream pretrained recipe. Mini Persian vocabulary transfer has actual Kaggle
 evidence. The 1C-B upstream adapters now have bounded stateful streaming evidence;
-held-out ORC-WER, real live delivery and useful Persian quality still need validation.
+held-out Persian ORC-WER, real live delivery and useful Persian quality still need validation.
 
 The old single-stream comparison model, baseline notebook and heuristic-router
 artifacts have been removed. Generic VAD/OSD diagnostics are retained outside

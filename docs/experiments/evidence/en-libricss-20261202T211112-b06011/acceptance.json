@@ -1,0 +1,76 @@
+{
+  "acceptance_status": "ACCEPTED_TECHNICAL_BOUNDED_ENGLISH",
+  "review_date": "2026-12-03",
+  "run_id": "en-libricss-20261202T211112-b06011",
+  "acceptance_scope": "Practical official SURT 2.0 Base two-branch English transcription on bounded LibriCSS with scoring and user auditory review",
+  "acceptance_basis": [
+    "saved listening reports inspected locally",
+    "user supplied successful 28-completed/0-failed Kaggle log",
+    "user reported listening/transcript review and explicitly accepted this scope"
+  ],
+  "observed": {
+    "samples": 28,
+    "overlap_samples": 24,
+    "control_samples": 4,
+    "sessions": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "audio_seconds": 513.7884369999999,
+    "successful_predictions": 28,
+    "failure_fallbacks": 0,
+    "two_nonempty_branches_overlap": 24,
+    "two_nonempty_branches_controls": 0,
+    "audio_files_present": 28
+  },
+  "checks": {
+    "report_aggregate_counts_match": true,
+    "branch_text_files_match_predictions": true,
+    "reference_segments_match_manifest": true,
+    "recorded_prediction_and_extraction_hashes_match": true,
+    "present_selection_seal_hashes_match": {
+      "manifest.json": true,
+      "config.json": true,
+      "pins.json": true,
+      "base-pins.json": true,
+      "inventory.json": true
+    }
+  },
+  "limits": {
+    "not_in_listening_bundle": [
+      "selection-report.json",
+      "input-provenance.json",
+      "code-hashes.json",
+      "prepared-input.json",
+      "prepared-provenance.json",
+      "preselection.json"
+    ],
+    "full_runtime_checkpoint_and_test_logs_independently_reviewed": false,
+    "audio_decoded_or_hashed_locally": false,
+    "model_or_tests_run_locally": false,
+    "live_streaming": false,
+    "persistent_speaker_identities": false,
+    "word_boundary_timestamps": false,
+    "paper_reproduction": false,
+    "persian_quality": false
+  },
+  "gate_2": "UNCHANGED_OPEN",
+  "raw_generated_status_preserved": true,
+  "source_report_sha256": {
+    "summary.json": "9336360f50eed9f42b96f965c373eaf437cca884ebf74f19a40cabc44bd42f97",
+    "results.csv": "354a3f98a8ad81eda8bb5665795f8cf7de3a6da9d95b400741e6d618d6cb9a63",
+    "config.json": "f83ed696c2d1cd4ce4c8d6f3cd6250a5c2826c35442436d7450ff2326f7d4597",
+    "pins.json": "2e455feee40690e46d7ecb006f20308cad7a6630e3aebe6009dae813f1bc7d91",
+    "base-pins.json": "30fc70859beec67d98db0ca7d9025c5ca5e9f7406011dbeff8fd6aa83e2c2149",
+    "manifest.json": "064cb8b445afd8f45c4ecce1d27868dc4ddd1dbcc425e22e3f5bd9473b401cdf",
+    "inventory.json": "c5a4a37aa769f2c1aec20e4950975f1094b9dfde94b4a31efb145e2887e614f6",
+    "selection-seal.json": "f8c9efe07694c15f11aad71e7984cd6994045dab5025a80b149cd831486993ee"
+  }
+}
