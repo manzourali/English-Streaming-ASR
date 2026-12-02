@@ -103,6 +103,69 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(len(first), 1)
 
 
+class SourceAuditTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        kaggle_only()
+
+    def fixture(self, temporary):
+        import hashlib
+        import subprocess
+        from source_audit import SAMPLER
+        root = Path(temporary)
+        sampler = root / SAMPLER
+        sampler.parent.mkdir(parents=True)
+        sampler.write_text('original_sampler = True\n')
+        model = root / 'model.py'
+        model.write_text('original_model = True\n')
+        def git(*args):
+            return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+        git('init', '-q')
+        git('add', '.')
+        git('-c', 'user.name=Software Fixture', '-c', 'user.email=fixture@example.invalid',
+            '-c', 'commit.gpgsign=false', 'commit', '-qm', 'software fixture')
+        digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+        pins = dict(icefall_revision=git('rev-parse', 'HEAD'),
+                    source_sha256={SAMPLER: digest(sampler), 'model.py': digest(model)})
+        sampler.write_text('patched_sampler = True\n')
+        base = dict(patched_source_sha256={'asr_datamodule.py': digest(sampler)})
+        return root, pins, base
+
+    def test_untracked_report_is_recorded_without_relaxing_tracked_source(self):
+        from source_audit import collect
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pins, base = self.fixture(temporary)
+            (root / 'runtime.json').write_text('{}\n')
+            report = collect(root, pins, base)
+            self.assertEqual(report['status'], 'passed')
+            self.assertEqual(report['permitted_non_executable_reports'][0]['path'], 'runtime.json')
+            (root / 'model.py').write_text('modified_model = True\n')
+            report = collect(root, pins, base)
+            self.assertEqual(report['status'], 'blocked')
+            self.assertIn('model.py', report['changed_tracked_paths'])
+            self.assertEqual(report['source_hash_mismatches'][0]['path'], 'model.py')
+
+    def test_untracked_source_and_report_symlink_are_rejected(self):
+        from source_audit import collect
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pins, base = self.fixture(temporary)
+            (root / 'injected.py').write_text('injected = True\n')
+            (root / 'report.json').symlink_to(root / 'model.py')
+            report = collect(root, pins, base)
+            self.assertEqual(report['status'], 'blocked')
+            self.assertEqual(report['blocked_untracked_paths'], ['injected.py', 'report.json'])
+
+    def test_wrong_sampler_bytes_are_rejected_even_with_expected_filename(self):
+        from source_audit import collect, SAMPLER
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pins, base = self.fixture(temporary)
+            (root / SAMPLER).write_text('different_sampler_patch = True\n')
+            report = collect(root, pins, base)
+            self.assertEqual(report['changed_tracked_paths'], [SAMPLER])
+            self.assertEqual(report['status'], 'blocked')
+            self.assertEqual(report['source_hash_mismatches'][0]['path'], SAMPLER)
+
+
 class UploadedDataTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

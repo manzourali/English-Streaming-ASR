@@ -31,6 +31,8 @@ def main():
         subprocess.run(['git', '-C', str(args.icefall), 'apply', str(patch)], check=True)
     if sha256(args.icefall / original) != base['patched_source_sha256']['asr_datamodule.py']:
         raise ValueError('Sampler patch not exactly inherited bytes')
+    from source_audit import check
+    check(args.icefall, args.run)
     write(args.run / 'source-verified.json', dict(icefall_revision=rev,
           source_sha256=pins['source_sha256'], sampler_patch_sha256=sha256(patch),
           pretrained_diagnostics_patch_applied=False))

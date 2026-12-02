@@ -27,20 +27,9 @@ def audit(run, icefall, assets):
             raise RuntimeError(f'Additional dependency drift: {package}')
     if sys.version_info[:3] != (3, 12, 10):
         raise RuntimeError('Expected Python 3.12.10')
-    revision = subprocess.check_output(['git', '-C', str(icefall), 'rev-parse', 'HEAD'], text=True).strip()
-    if revision != pins['icefall_revision']:
-        raise RuntimeError('Icefall revision mismatch')
+    from source_audit import check as check_source
+    check_source(icefall, run)
     base = read(run / 'base-pins.json')
-    changed = set(subprocess.check_output(['git', '-C', str(icefall), 'diff', 'HEAD', '--name-only'], text=True).splitlines())
-    untracked = subprocess.check_output(['git', '-C', str(icefall), 'ls-files', '--others', '--exclude-standard'], text=True).strip()
-    sampler_path = 'egs/libricss/SURT/dprnn_zipformer/asr_datamodule.py'
-    if changed != {sampler_path} or untracked:
-        raise RuntimeError('Dedicated Icefall must have only the inherited sampler compatibility patch')
-    for rel, expected in pins['source_sha256'].items():
-        actual = sha256(icefall / rel)
-        expected = base['patched_source_sha256']['asr_datamodule.py'] if rel == sampler_path else expected
-        if actual != expected:
-            raise RuntimeError(f'Unexpected recipe source: {rel}')
     for rel, expected in base['assets'].items():
         if sha256(assets / rel) != expected:
             raise RuntimeError(f'Official English asset mismatch: {rel}')
