@@ -23,6 +23,7 @@ def init(run):
     run.mkdir(parents=True)
     (run / 'logs').mkdir()
     sources = {'config.json': ROOT / 'configs/surt_libricss_eval/evaluation.json',
+               'data-input-settings.json': ROOT / 'configs/surt_libricss_eval/data-input.json',
                'model-download.json': ROOT / 'configs/surt_libricss_eval/model-download.json',
                'pins.json': ROOT / 'configs/surt_libricss_eval/pins.json',
                'base-pins.json': ROOT / 'configs/surt_base/pins.json'}
@@ -38,6 +39,7 @@ def init(run):
              ROOT / 'configs/surt_base/requirements-kaggle.txt',
              ROOT / 'configs/surt_base/pins.json',
              ROOT / 'configs/surt_libricss_eval/evaluation.json',
+             ROOT / 'configs/surt_libricss_eval/data-input.json',
              ROOT / 'configs/surt_libricss_eval/model-download.json',
              ROOT / 'configs/surt_libricss_eval/pins.json',
              ROOT / 'configs/surt_libricss_eval/source-evidence.json',

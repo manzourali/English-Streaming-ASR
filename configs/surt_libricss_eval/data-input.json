@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "mount": "/kaggle/input/datasets/alimanzour77/libricss-files",
+  "declared_source": "User-supplied for_release.zip from official LibriCSS; corpus authenticity not independently verified",
+  "max_zip_members": 20000,
+  "preparation_seconds": 900,
+  "publication": "private evaluation only; redistribution terms not yet reviewed"
+}

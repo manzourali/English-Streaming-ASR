@@ -20,8 +20,9 @@ fetch و checkout می‌کند و در run ثبت می‌کند. تا پیش ا
 
 همچنین این ورودی‌ها باید واقعاً موجود باشند:
 
-- یک input خصوصی استخراج‌شدهٔ رسمی LibriCSS با `provenance.json` طبق قرارداد؛ نبود آن
-  مانع داده است. downloader کامل Lhotse/Google Drive اجرا نمی‌شود.
+- ورودی آپلودشدهٔ LibriCSS در `/kaggle/input/datasets/alimanzour77/libricss-files`.
+  سلول **۳ج** پوشهٔ استخراج‌شده یا ZIP موجود را آماده و provenance/checksum را خودکار
+  تولید می‌کند. دریافت corpus از اینترنت انجام نمی‌شود.
 - سه asset رسمی انگلیسی با hashهای 1A: در session تازه سلول **۳ب** آن‌ها را مستقیم دریافت
   می‌کند؛ cache معتبر قبلی نیز بازاستفاده می‌شود. اجرای هیچ سلول از فاز 1A لازم نیست.
 - GPU تکی؛ همان محیط Python 3.12.10 و freeze قبلی. session تازه محیط را از pinها می‌سازد.
@@ -234,10 +235,93 @@ cookie و header ذخیره یا چاپ نمی‌شوند. دانلود موفق
 `model-download-*.json` ثبت می‌شود. ثبت discovery اولیهٔ ناموفق فقط سابقه است و پس از
 موفقیت دریافت، اجرای سلول ۴ را متوقف نمی‌کند.
 
-در پایان این سلول باید پیام `Official Base/tokenizer hashes verified` ببینید. بعد سلول ۴
-را اجرا کنید؛ **ورودی خصوصی LibriCSS همچنان لازم است** و جدا بررسی می‌شود.
+در پایان این سلول باید پیام `Official Base/tokenizer hashes verified` ببینید. سپس سلول
+**۳ج** را برای آماده‌سازی دادهٔ آپلودشده و بعد سلول ۴ را اجرا کنید.
+
+## سلول ۳ج — آماده‌سازی دادهٔ آپلودشدهٔ شما، بدون JSON دستی
+
+مسیر ورودی شما از قبل در `configs/surt_libricss_eval/data-input.json` ثبت شده است:
+
+```text
+/kaggle/input/datasets/alimanzour77/libricss-files
+```
+
+فقط اتصال همین Dataset به notebook لازم است. سلول، پوشهٔ `for_release` را حتی در صورت
+وجود پوشه‌های میانی پیدا می‌کند. اگر Kaggle هنوز `for_release.zip` را به‌صورت فایل نگه
+داشته باشد، همان ZIP از mount خوانده می‌شود؛ هیچ دانلود دیگری لازم نیست.
+
+ابتدا تمام transcriptهای موجود session1–9 در سقف metadata بررسی می‌شوند و ۲۸ بازهٔ
+هدف با همان seed/قواعد انتخاب قبلی، پیش از مشاهدهٔ خروجی مدل، برنامه‌ریزی می‌شوند.
+سپس فقط recordingهای موردنیاز hash و header-check می‌شوند. در حالت استخراج‌شده، rawها
+مستقیماً از mount خوانده می‌شوند و کپی نمی‌شوند؛ در حالت ZIP فقط همان recordingها به
+`/kaggle/working/surt-libricss-eval/data-cache/<RUN_ID>/` استخراج می‌شوند. کل corpus
+استخراج یا کپی نمی‌شود. سقف بایت منبع ۴GiB و سقف دیسک فاز ۴GiB حفظ شده‌اند؛ پیش از
+استخراج اندازهٔ اعضای لازم و حاشیهٔ خروجی بررسی می‌شود. در صورت تجاوز، برنامه با گزارش
+متوقف می‌شود و نمونه یا سقف را خودکار تغییر نمی‌دهد.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 03c-uploaded-data \
+  timeout --signal=TERM --kill-after=15s 930s \
+  python "$PROJECT/scripts/surt_libricss_eval/prepare_data.py" "$RUN" \
+    --input /kaggle/input/datasets/alimanzour77/libricss-files
+```
+
+پیام پایان باید تعداد transcriptها، تعداد نمونهٔ برنامه‌ریزی‌شده، تعداد recordingها،
+اندازهٔ منابع و مسیر source آماده را نشان دهد. خروجی‌های زیر بدون ورود دستی ساخته می‌شوند:
+
+- `preparation-plan.json`: دامنهٔ بررسی و حجم واقعی منابع انتخاب‌شده؛
+- `preselection.json`: شناسه/offset/duration نمونه‌ها پیش از خواندن صوت؛
+- `prepared-provenance.json`: checksum و مشخصات واقعی فایل‌ها، با منشأ اعلام‌شدهٔ کاربر؛
+- `prepared-input.json`: اتصال source و hash metadata برای سلول ۴.
+
+وجود فایل با نام رسمی یا تطبیق hash محاسبه‌شده، اصالت مستقل corpus را اثبات نمی‌کند؛
+این محدودیت ثبت می‌شود. بررسی شرایط بازنشر unknown باقی می‌ماند و تأیید ساختگی برای آن
+نوشته نمی‌شود؛ خروجی‌ها برای ارزیابی خصوصی‌اند. نام فایل، متن و sourceها وارد review
+عمومی نمی‌شوند. سلول ۶ باید دقیقاً همان برنامهٔ metadata را بازتولید کند؛ در اختلاف
+متوقف می‌شود، نه اینکه نمونهٔ دیگری جایگزین کند.
+
+## ترتیب اجرا پس از این اصلاح
+
+ابتدا تغییرات را push کنید و SHA جدید را در سلول ۱ بگذارید تا attempt تازه با snapshot
+درست ساخته شود. در **همین session دارای محیط و وزن معتبر**، سلول‌های **۱، ۳، ۳ج، ۴، ۵، ۶،
+۷، ۸، ۹ و ۱۰** را اجرا کنید. لازم نیست ۲ یا ۳ب را دوباره اجرا کنید اگر در همین session
+قبلاً موفق بوده‌اند؛ cache وزن و محیط باقی می‌مانند. سلول ۳ فقط hashهای source موجود را
+برای run جدید ثبت می‌کند و اگر checkout موجود است دوباره clone نمی‌کند. سلول ۳ج به
+کد، snapshot جدید و محیط قبلی نیاز دارد و recipe را تغییر نمی‌دهد.
+
+در **session کاملاً تازه** ترتیب کامل این است: **۱، ۲، ۳، ۳ب، ۳ج، ۴، ۵، ۶، ۷، ۸، ۹، ۱۰**.
+اجرای هیچ سلولی از 1A یا فاز فارسی لازم نیست. در شکست ۳ج، فقط سلول ۱۰ را برای حفظ شواهد
+اجرا کنید. rawهای `data-cache` در restart کپی نمی‌شوند؛ برای انتخاب تازه همان Dataset را
+دوباره متصل کنید. صوت‌های منتخب مرحلهٔ ۷ در listening/restart باقی می‌مانند.
 
 ## سلول ۴ — ورودی خصوصی واقعی و assetهای رسمی موجود
+
+اگر سلول ۳ج موفق بوده، سلول ۴ `prepared-input.json` را به‌طور مستقیم می‌خواند و
+نیازی به وجود `provenance.json` داخل Dataset آپلودشده نیست.
+
+پیام `Official Base/tokenizer hashes verified` یعنی بخش مدل آماده است. اگر خط بعدی
+`BLOCKED_DATA` باشد، مشکل مربوط به صوت و مرجع LibriCSS است. در session تازه‌ای که فقط
+سلول‌های همین راهنما را اجرا کرده، دادهٔ LibriCSS خودکار موجود نمی‌شود: سلول ۳ب فقط مدل
+را می‌گیرد. فازهای 1A و ۲ نیز این corpus را فراهم نمی‌کنند.
+
+discovery اکنون علت را دقیق جدا می‌کند:
+
+- `LIBRICSS_AUDIO_NOT_FOUND`: هیچ `raw_recording.wav` زیر `/kaggle/input` دیده نشده؛
+  ورودی خصوصی حاوی دادهٔ واقعی را متصل کنید.
+- `LIBRICSS_PROVENANCE_MISSING`: فایل با نام ضبط پیدا شده، اما provenance موجود نیست؛
+  منشأ واقعی و قرارداد ورودی باید تکمیل شود. ساخت JSON بدون خود داده کافی نیست.
+- `LIBRICSS_LAYOUT_OR_PROVENANCE_INVALID`: مشکل دقیق JSON یا محل `for_release` در
+  گزارش ثبت می‌شود؛ ساختار ورودی را مطابق قرارداد اصلاح کنید.
+- `MULTIPLE_LIBRICSS_INPUTS`: بیش از یک root معتبر متصل است؛ مسیرها چاپ می‌شوند و
+  باید فقط ورودی موردنظر باقی بماند.
+
+اگر خود داده را ندارید، اجرای مجدد سلول‌ها آن را فراهم نمی‌کند. مسیر دریافت محدود
+رسمی احراز نشده و تنها ZIP کاملِ مشاهده‌شده حدود ۶٫۴۱GB است؛ دریافت و استخراج کامل
+همچنان خارج از مجوز این ران‌بوک است. در این وضعیت تا تأمین منبع واقعی متوقف شوید،
+شواهد را با سلول ۱۰ نگه دارید و سلول‌های extraction/inference را اجرا نکنید.
 
 Discovery فقط ورودی mountشده و cache موجود را می‌خواند. دقیقاً یک root دادهٔ معتبر باید
 متصل باشد. در نبود آن `data-blocker.json` ایجاد می‌شود؛ در نبود وزن درست
@@ -308,8 +392,17 @@ set -euo pipefail
 source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
 bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 06-selection bash <<'SH'
 set -euo pipefail
-DATA_INPUT="$(python -c 'import os,json; print(json.load(open(os.environ["RUN"]+"/data-input.json"))["path"])')"
-timeout 660s python "$PROJECT/scripts/surt_libricss_eval/selection.py" "$RUN" "$DATA_INPUT"
+timeout 660s python - <<'PY'
+import json,os,subprocess,sys
+from pathlib import Path
+run=Path(os.environ['RUN'])
+binding=json.loads((run/'data-input.json').read_text())
+cmd=[sys.executable,os.environ['PROJECT']+'/scripts/surt_libricss_eval/selection.py',str(run),binding['path']]
+for key,flag in [('provenance_file','--provenance'),('plan_file','--plan')]:
+    if binding.get(key):
+        cmd += [flag,binding[key]]
+subprocess.run(cmd,check=True)
+PY
 SH
 ```
 

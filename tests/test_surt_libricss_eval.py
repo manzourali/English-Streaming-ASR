@@ -103,10 +103,101 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(len(first), 1)
 
 
+class UploadedDataTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        kaggle_only()
+
+    def test_uploaded_extracted_and_zip_inputs_produce_same_frozen_plan(self):
+        import wave
+        import zipfile
+        from unittest.mock import patch
+        from prepare_data import prepare, verify_prepared
+        from selection import prepare as freeze_selection
+        # Software-only silent WAV/header and references. Never ASR evidence.
+        for zipped in (False, True):
+            with self.subTest(zipped=zipped), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                run = root / 'phase/runs/fixture'
+                run.mkdir(parents=True)
+                cfg = json.loads((SCRIPTS.parents[1] / 'configs/surt_libricss_eval/evaluation.json').read_text())
+                cfg['targets'] = {'OV20': 1}
+                for name, value in {'config.json': cfg, 'pins.json': {}, 'base-pins.json': {},
+                                    'code-hashes.json': {}, 'data-input-settings.json': dict(
+                                        declared_source='software fixture', publication='private fixture',
+                                        max_zip_members=100, preparation_seconds=60)}.items():
+                    (run / name).write_text(json.dumps(value))
+                upload = root / 'upload'
+                material = root / 'material' if zipped else upload
+                recording = material / 'for_release/OV20/overlap_ratio_20.0_sil0.1_1.0_session1_actual20.5'
+                (recording / 'transcription').mkdir(parents=True)
+                (recording / 'record').mkdir()
+                (recording / 'transcription/meeting_info.txt').write_text(
+                    'start\tend\tspeaker\tutterance\ttext\n0\t8\ta\tu1\tONE TWO\n6\t15\tb\tu2\tTHREE FOUR\n')
+                with wave.open(str(recording / 'record/raw_recording.wav'), 'wb') as stream:
+                    stream.setnchannels(7)
+                    stream.setsampwidth(2)
+                    stream.setframerate(16000)
+                    stream.writeframes(b'\0' * (15 * 16000 * 7 * 2))
+                if zipped:
+                    upload.mkdir()
+                    with zipfile.ZipFile(upload / 'for_release.zip', 'w', compression=zipfile.ZIP_DEFLATED) as bundle:
+                        for path in material.rglob('*'):
+                            if path.is_file():
+                                bundle.write(path, 'wrapper/' + path.relative_to(material).as_posix())
+                # Only mount-path admission is mocked; all planning/hash/header/
+                # bounded ZIP extraction and freeze checks execute on Kaggle.
+                with patch('prepare_data.mounted_path', return_value=upload.resolve()):
+                    prepare(run, upload)
+                    before = (run / 'prepared-input.json').read_bytes()
+                    prepare(run, upload)
+                    self.assertEqual((run / 'prepared-input.json').read_bytes(), before)
+                binding = verify_prepared(run)
+                self.assertEqual(binding['planned_samples'], 1)
+                provenance = json.loads((run / 'prepared-provenance.json').read_text())
+                self.assertIsNone(provenance['terms_reviewed'])
+                freeze_selection(run, Path(binding['path']), Path(binding['provenance_file']), Path(binding['plan_file']))
+                manifest = json.loads((run / 'manifest.json').read_text())
+                self.assertEqual(len(manifest['samples']), 1)
+                self.assertEqual(len(manifest['samples'][0]['segments']), 2)
+
+    def test_zip_path_traversal_and_dev_session_are_rejected(self):
+        from prepare_data import safe_member, session_info
+        for name in ('../for_release/x', '/for_release/x', 'for_release/../x', 'for_release\\x'):
+            with self.assertRaises(ValueError):
+                safe_member(name)
+        cfg = {'targets': {'OV20': 6}, 'test_sessions': list(range(1, 10))}
+        self.assertIsNone(session_info('for_release/OV20/overlap_ratio_20.0_sil0.1_1.0_session0_actual20.5/transcription/meeting_info.txt', cfg))
+
+
 class AssetAcquisitionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         kaggle_only()
+
+    def test_data_absence_is_distinct_from_missing_provenance(self):
+        from inputs import discover_data
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            matches, report = discover_data(root)
+            self.assertEqual(matches, [])
+            self.assertEqual(report['category'], 'LIBRICSS_AUDIO_NOT_FOUND')
+            (root / 'raw_recording.wav').write_bytes(b'filename-only fixture; not audio')
+            _, report = discover_data(root)
+            self.assertEqual(report['category'], 'LIBRICSS_PROVENANCE_MISSING')
+
+    def test_data_ambiguity_lists_actual_eligible_roots(self):
+        from inputs import discover_data
+        from selection import OFFICIAL
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ('one', 'two'):
+                (root / name / 'for_release').mkdir(parents=True)
+                (root / name / 'provenance.json').write_text(json.dumps(dict(official_drive_file_id=OFFICIAL)))
+            matches, report = discover_data(root)
+            self.assertEqual(len(matches), 2)
+            self.assertEqual(report['category'], 'MULTIPLE_LIBRICSS_INPUTS')
+            self.assertEqual(len(report['eligible_roots']), 2)
 
     def test_failed_transfer_reservation_survives_reopen(self):
         from download_model import reserve

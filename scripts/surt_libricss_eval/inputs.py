@@ -25,6 +25,50 @@ def record_input(path, value):
         write(path, value)
 
 
+def discover_data(input_root):
+    """Inspect names/metadata only; never decode audio or manufacture provenance."""
+    matches, checks = [], []
+    raw_files = sorted(input_root.rglob('raw_recording.wav'))
+    transcripts = sorted(input_root.rglob('meeting_info.txt'))
+    for path in sorted(input_root.rglob('provenance.json')):
+        reason = None
+        if path.stat().st_size > 16777216:
+            reason = 'provenance_too_large'
+        else:
+            try:
+                prov = read(path)
+                if not isinstance(prov, dict):
+                    reason = 'provenance_not_object'
+                elif prov.get('official_drive_file_id') != OFFICIAL:
+                    reason = 'different_or_missing_official_source_id'
+                elif not (path.parent / 'for_release').is_dir():
+                    reason = 'missing_adjacent_for_release_directory'
+                else:
+                    matches.append(path.parent)
+            except (ValueError, OSError):
+                reason = 'unreadable_or_invalid_json'
+        checks.append(dict(path=str(path), status=reason or 'eligible_root'))
+    if len(matches) > 1:
+        category = 'MULTIPLE_LIBRICSS_INPUTS'
+        action = 'Keep exactly one intended LibriCSS source attached; eligible roots are listed in the report.'
+    elif len(matches) == 1:
+        category, action = 'FOUND', 'Validate source inventory before inference.'
+    elif not raw_files:
+        category = 'LIBRICSS_AUDIO_NOT_FOUND'
+        action = 'Attach the actual extracted official LibriCSS recordings and complete meeting_info transcripts. Model files and Persian phase-2 data cannot replace them.'
+    elif not checks:
+        category = 'LIBRICSS_PROVENANCE_MISSING'
+        action = 'Audio filenames exist, but provenance.json is missing. Supply actual source provenance using the input contract; do not invent declarations.'
+    else:
+        category = 'LIBRICSS_LAYOUT_OR_PROVENANCE_INVALID'
+        action = 'Correct the specific layout/provenance problems listed in the report; do not download another model.'
+    return matches, dict(category=category, action=action, searched_root=str(input_root),
+          eligible_roots=[str(p) for p in matches], provenance_checks=checks,
+          raw_recording_files=len(raw_files), meeting_info_files=len(transcripts),
+          raw_recording_parent_directories=sorted({str(p.parent) for p in raw_files}),
+          audio_decoded=False, network_bytes=0)
+
+
 def main():
     kaggle_only()
     parser = argparse.ArgumentParser()
@@ -59,22 +103,30 @@ def main():
                                            model_type='official base; not adapted', fresh_network_bytes=0))
         print(f'Official Base/tokenizer hashes verified from existing cache: {matches[0]} (0 network bytes)')
     else:
-        matches = []
-        for p in Path('/kaggle/input').rglob('provenance.json'):
-            if p.stat().st_size <= 16777216:
-                try:
-                    prov = read(p)
-                    if prov.get('official_drive_file_id') == OFFICIAL and (p.parent / 'for_release').is_dir():
-                        matches.append(p.parent)
-                except (ValueError, KeyError):
-                    continue
+        if (args.run / 'prepared-input.json').exists():
+            from prepare_data import verify_prepared
+            prepared = verify_prepared(args.run)
+            record_input(args.run / 'data-input.json', dict(path=prepared['path'],
+                  provenance_file=prepared['provenance_file'], plan_file=prepared['plan_file'],
+                  fresh_network_bytes=0))
+            print(f'Uploaded LibriCSS prepared input verified: {prepared["path"]}; '
+                  f'{prepared["planned_samples"]}/28 planned samples; 0 dataset network bytes')
+            return
+        matches, diagnostic = discover_data(Path('/kaggle/input'))
         if len(matches) != 1:
             event = record_blocker(args.run / 'data-blocker.json', dict(status='BLOCKED_PRIVATE_INPUT',
+                  diagnostic=diagnostic,
                   eligible_private_roots=len(matches), required_roots=1,
                   archive_bytes_observed=6407297637, full_extraction_bytes=None,
                   subset_download_verified=False, fresh_network_bytes=0,
                   reason='Need exactly one private extracted official source with provenance.json. No complete ZIP downloader or substitute corpus is authorized.'))
-            raise SystemExit(f'BLOCKED: private source absent or ambiguous; see {event} and input contract. Previous blocker preserved.')
+            print(f'Data check: {diagnostic["category"]}; raw recordings={diagnostic["raw_recording_files"]}, '
+                  f'transcripts={diagnostic["meeting_info_files"]}, eligible roots={len(matches)}')
+            print(diagnostic['action'])
+            if diagnostic['eligible_roots']:
+                print('Eligible roots: ' + ', '.join(diagnostic['eligible_roots']))
+            raise SystemExit(f'BLOCKED_DATA: {diagnostic["category"]}. Details: {event}. '
+                             'Model assets are a separate prerequisite; no dataset was downloaded.')
         record_input(args.run / 'data-input.json', dict(path=str(matches[0]), fresh_network_bytes=0))
         print(f'Private extracted official input located: {matches[0]}; metadata/hash validation runs before selection')
 

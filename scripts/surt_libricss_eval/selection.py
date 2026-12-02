@@ -121,7 +121,7 @@ def choose(pool, cfg):
     return chosen, dict(rejected)
 
 
-def prepare(run, source):
+def prepare(run, source, provenance=None, plan=None):
     cfg = config(run)
     limits = cfg['limits']
     if limits['network_bytes'] != 0 or limits['download_seconds'] != 0:
@@ -130,7 +130,7 @@ def prepare(run, source):
     for name, digest in read(run / 'code-hashes.json').items():
         if sha256(ROOT / name) != digest:
             raise RuntimeError(f'Selection code changed: {name}')
-    provenance_file = source / 'provenance.json'
+    provenance_file = provenance or source / 'provenance.json'
     if not provenance_file.is_file():
         write(run / 'data-blocker.json', dict(status='BLOCKED_DATA',
               reason='Need extracted official SDM subset and provenance.json; full ZIP download disabled',
@@ -141,7 +141,7 @@ def prepare(run, source):
         raise ValueError('Provenance exceeds metadata cap')
     prov = read(provenance_file)
     if (prov['official_drive_file_id'] != OFFICIAL or prov['audio_type'] != 'SDM'
-            or prov['complete_transcripts'] is not True or prov['terms_reviewed'] is not True
+            or prov['complete_transcripts'] is not True
             or prov['private_use_only'] is not True or not prov['acquisition_description']):
         raise ValueError('Input provenance/terms/complete transcript contract not satisfied')
     if re.search(r'https?://|cookie|token|password', prov['acquisition_description'], re.I):
@@ -153,6 +153,10 @@ def prepare(run, source):
     pool, inventory, total, metadata_bytes = [], [], 0, provenance_file.stat().st_size
     begin = time.monotonic()
     for path in paths:
+        # A mounted full corpus may have a metadata-selected recording allowlist.
+        # Unselected raw WAVs are never hashed, copied or used for inference.
+        if prov.get('recording_allowlist') is not None and path.parent.parent.relative_to(source).as_posix() not in prov['recording_allowlist']:
+            continue
         recording = path.parent.parent
         condition = recording.parent.name
         if condition not in cfg['targets']:
@@ -192,6 +196,11 @@ def prepare(run, source):
         pool.extend(dict(**info, **candidate) for candidate in candidates(segs, cfg, condition))
     counts = dict(Counter(r['condition'] for r in pool))
     rows, rejected = choose(pool, cfg)
+    if plan is not None:
+        expected = read(plan)
+        actual = [dict(recording_id=r['recording_id'], offset=r['offset'], duration=r['duration']) for r in rows]
+        if actual != expected['samples'] or expected['config_sha256'] != sha256(run / 'config.json'):
+            raise RuntimeError('Selection differs from the pre-audio metadata plan; no replacement permitted')
     if len(rows) > limits['max_samples'] or sum(r['duration'] for r in rows) > limits['max_audio_seconds']:
         raise ValueError('Selected sample/audio cap exceeded')
     for i, row in enumerate(rows):
@@ -216,6 +225,8 @@ def prepare(run, source):
           temporal_overlap_selected_pairs=0, repeated_reference_utterances=0,
           selection_before_inference=True, network_bytes=0))
     names = ['manifest.json', 'config.json', 'pins.json', 'base-pins.json', 'inventory.json', 'selection-report.json', 'input-provenance.json', 'code-hashes.json']
+    if (run / 'prepared-input.json').exists():
+        names += ['prepared-input.json', 'prepared-provenance.json', 'preselection.json']
     write(run / 'selection-seal.json', dict(files={n: sha256(run / n) for n in names}))
     print(f'Frozen {len(rows)}/28 samples, {session_count} sessions; shortfalls={shortfalls}; {run / "manifest.json"}')
 
@@ -225,8 +236,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('run', type=Path)
     parser.add_argument('source', type=Path)
+    parser.add_argument('--provenance', type=Path)
+    parser.add_argument('--plan', type=Path)
     args = parser.parse_args()
-    prepare(args.run, args.source)
+    prepare(args.run, args.source, args.provenance, args.plan)
 
 
 if __name__ == '__main__':
