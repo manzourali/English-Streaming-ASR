@@ -390,6 +390,33 @@ python "$PROJECT/scripts/surt_pilot/pipeline.py" audio "$RUN" --audio-root "$AUD
 می‌شوند. decoder ورودی را resample/mono می‌کند؛ شکل و rate اصلی و خروجی جدا ثبت می‌شوند.
 این سلول صرفاً سلامت فنی را گزارش می‌کند و ادعای تأیید شنیداری ندارد.
 
+اگر سلول ۵ با `Audio exclusions left insufficient split clips` متوقف شد، این پیام علت
+حذف نیست؛ فقط ناکافی‌شدن یکی از splitها بعد از حذف را نشان می‌دهد. قبل از تغییر کدک،
+مدت مجاز، seed یا split، سلول تشخیصی زیر را اجرا کنید. هیچ صوتی پردازش نمی‌شود و چیزی
+نمی‌نویسد؛ روی run قدیمی نیز کار می‌کند. خروجی را برای بررسی علت بفرستید. سلول ۶ را
+اجرا نکنید و سلول ۵ را روی همان run تکرار نکنید؛ سلول ۷ شواهد را حفظ می‌کند.
+
+```python
+from pathlib import Path
+from collections import Counter
+import json
+
+pilot = Path('/kaggle/working/surt-pilot-2')
+run = Path((pilot / 'active-run.txt').read_text().strip())
+report = json.loads((run / 'review/audio-summary.json').read_text())
+excluded = [json.loads(line) for line in
+            (run / 'private/exclusions-audio.jsonl').read_text().splitlines() if line]
+print('کار: خواندن گزارش موجود؛ بدون decode، دانلود یا تغییر فایل')
+print(json.dumps(report, ensure_ascii=False, indent=2))
+reasons = Counter(item['reason'].replace(item['source_id'], '<clip>') for item in excluded)
+print('علت‌های حذف (شناسهٔ کلیپ پوشانده شده):')
+for reason, count in reasons.most_common():
+    print(f'{count}: {reason}')
+```
+
+در نسخهٔ جدید، خود سلول ۵ شمار کلیپ/گویندهٔ باقی‌مانده در هر split و دستهٔ علت حذف‌ها
+را پیش از توقف چاپ می‌کند. این اصلاح تشخیصی است؛ حداقل‌ها یا معیارهای حذف تغییر نمی‌کنند.
+
 ## سلول ۶ — tokenizer فقط با train، سپس گزارش بدون tune
 
 ```bash

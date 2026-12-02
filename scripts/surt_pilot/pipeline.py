@@ -401,7 +401,16 @@ def audio(args):
             accepted.append(item)
             measured_total += actual
         except (RuntimeError, ValueError) as error:
-            excluded.append(dict(source_id=row['source_id'], split=row['split'], reason=str(error)))
+            reason_code = {
+                'Measured duration outside clip budget': 'duration_outside_budget',
+                'Measured total duration cap': 'total_duration_cap',
+                'Invalid/partial/nonfinite decode': 'invalid_decode',
+                'Metadata original hash mismatch': 'original_hash_mismatch',
+                'Duplicate prior/selected original or canonical waveform; no reassignment': 'duplicate_hash',
+            }.get(str(error), 'decoder_or_audio_io_error')
+            excluded.append(dict(source_id=row['source_id'], split=row['split'],
+                                 reason=str(error), reason_code=reason_code,
+                                 error_type=type(error).__name__))
     assert_disjoint(accepted)
     jsonl(private / 'manifest-v1.jsonl', accepted)
     jsonl(private / 'exclusions-audio.jsonl', excluded)
@@ -417,9 +426,15 @@ def audio(args):
              original_rates=dict(Counter(r['original_rate'] for r in subset)),
              original_channels=dict(Counter(r['original_channels'] for r in subset)))
     dump(args.run / 'review/audio-summary.json', dict(splits=summary, excluded=len(excluded),
+         exclusion_reasons=dict(Counter(r['reason_code'] for r in excluded)),
+         exclusions_by_split=dict(Counter(r['split'] for r in excluded)),
          imported_bytes=total, manifest_sha256=sha(private / 'manifest-v1.jsonl'),
          exact_hash_collisions_removed=True, reencoded_duplicates_proven_absent=False,
          auditory_acceptance=None, gate_2='OPEN'))
+    counts = '، '.join(f"{name}: {item['clips']} کلیپ/{item['speakers']} گوینده" for name, item in summary.items())
+    print(f'نتیجهٔ صوت: {len(accepted)} پذیرفته، {len(excluded)} حذف؛ {counts}.', flush=True)
+    print('علت حذف‌ها: ' + json.dumps(dict(Counter(r['reason_code'] for r in excluded)), ensure_ascii=False)
+          + '؛ جزئیات خصوصی: private/exclusions-audio.jsonl؛ خلاصه: review/audio-summary.json', flush=True)
     if any(s['clips'] < config['minimum_clips_per_split'] for s in summary.values()):
         raise ValueError('Audio exclusions left insufficient split clips; frozen splits must not be refilled using test')
     if any(s['speakers'] < config['minimum_speakers_per_split'] for s in summary.values()):
