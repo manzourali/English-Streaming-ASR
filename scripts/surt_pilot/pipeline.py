@@ -330,6 +330,41 @@ def assert_disjoint(records):
                 seen[value] = row['split']
 
 
+def decode_bounded(path, limits):
+    """Measure decoded samples, keeping compressed header estimates as evidence.
+
+    Request at most the duration budget plus one frame; never pad a short read.
+    A normal short MP3 read is not itself proof of a damaged source. Its length
+    discrepancy remains an explicit review blocker, rather than disappearing.
+    """
+    import numpy as np
+    import soundfile as sf
+
+    with sf.SoundFile(path) as source:
+        rate, channels, reported, format_ = source.samplerate, source.channels, source.frames, source.format
+        if rate <= 0 or channels <= 0:
+            raise ValueError('Invalid decoder rate/channels')
+        cap = int(limits['clip_seconds_max'] * rate)
+        data = source.read(frames=cap + 1, dtype='float32', always_2d=True)
+        if data.ndim != 2 or data.shape[1] != channels or not len(data):
+            raise ValueError('Empty or invalid decoded shape')
+        if not np.isfinite(data).all():
+            raise ValueError('Nonfinite decoded samples')
+        actual = len(data) / rate
+        if not limits['clip_seconds_min'] <= actual <= limits['clip_seconds_max']:
+            raise ValueError('Measured duration outside clip budget')
+        # A nonempty tail means the bounded read did not reach decoder EOF.
+        if len(source.read(frames=1, dtype='float32', always_2d=True)):
+            raise ValueError('Decoder did not reach EOF within clip budget')
+        mismatch = len(data) != reported
+        if mismatch and format_ not in ('MP3', 'MPEG'):
+            raise ValueError('Uncompressed/other format frame count mismatch')
+    return data, rate, dict(original_channels=channels, original_format=format_,
+        original_frames_reported=reported, original_frames_decoded=len(data),
+        original_frame_delta=len(data) - reported, decoder_eof=True,
+        compressed_length_review_required=mismatch)
+
+
 def audio(args):
     import numpy as np
     import soundfile as sf
@@ -371,15 +406,10 @@ def audio(args):
             original = sha(path)
             if row['original_sha256'] and row['original_sha256'] != original:
                 raise ValueError('Metadata original hash mismatch')
-            info = sf.info(path)
-            actual = info.frames / info.samplerate
-            if not limits['clip_seconds_min'] <= actual <= limits['clip_seconds_max']:
-                raise ValueError('Measured duration outside clip budget')
+            data, rate, decode_evidence = decode_bounded(path, limits)
+            actual = len(data) / rate
             if measured_total + actual > limits['duration_seconds']:
                 raise ValueError('Measured total duration cap')
-            data, rate = sf.read(path, dtype='float32', always_2d=True)
-            if data.shape[0] != info.frames or not np.isfinite(data).all():
-                raise ValueError('Invalid/partial/nonfinite decode')
             mono = data.mean(axis=1)
             divisor = math.gcd(rate, config['audio']['rate'])
             if rate != config['audio']['rate']:
@@ -394,7 +424,7 @@ def audio(args):
             item = dict(row, original_sha256=original, waveform_sha256=wave, audio=str(target),
                         file_sha256=sha(target), duration_measured_seconds=actual,
                         duration_canonical_seconds=len(mono) / config['audio']['rate'],
-                        original_rate=rate, original_channels=info.channels,
+                        original_rate=rate, **decode_evidence,
                         sample_rate=config['audio']['rate'], channels=1,
                         conversion='channel mean; scipy resample_poly; little-endian float32; no x32768',
                         auditory_acceptance=None)
@@ -405,6 +435,11 @@ def audio(args):
                 'Measured duration outside clip budget': 'duration_outside_budget',
                 'Measured total duration cap': 'total_duration_cap',
                 'Invalid/partial/nonfinite decode': 'invalid_decode',
+                'Nonfinite decoded samples': 'nonfinite_samples',
+                'Empty or invalid decoded shape': 'empty_or_invalid_shape',
+                'Invalid decoder rate/channels': 'invalid_rate_or_channels',
+                'Decoder did not reach EOF within clip budget': 'missing_decoder_eof',
+                'Uncompressed/other format frame count mismatch': 'frame_count_mismatch',
                 'Metadata original hash mismatch': 'original_hash_mismatch',
                 'Duplicate prior/selected original or canonical waveform; no reassignment': 'duplicate_hash',
             }.get(str(error), 'decoder_or_audio_io_error')
@@ -426,6 +461,9 @@ def audio(args):
              original_rates=dict(Counter(r['original_rate'] for r in subset)),
              original_channels=dict(Counter(r['original_channels'] for r in subset)))
     dump(args.run / 'review/audio-summary.json', dict(splits=summary, excluded=len(excluded),
+         duration_basis='decoded samples / sample rate; header frame count retained separately',
+         compressed_length_review_required=sum(r['compressed_length_review_required'] for r in accepted),
+         decoder_versions=dict(soundfile=sf.__version__, libsndfile=sf.__libsndfile_version__),
          exclusion_reasons=dict(Counter(r['reason_code'] for r in excluded)),
          exclusions_by_split=dict(Counter(r['split'] for r in excluded)),
          imported_bytes=total, manifest_sha256=sha(private / 'manifest-v1.jsonl'),
@@ -433,6 +471,8 @@ def audio(args):
          auditory_acceptance=None, gate_2='OPEN'))
     counts = '، '.join(f"{name}: {item['clips']} کلیپ/{item['speakers']} گوینده" for name, item in summary.items())
     print(f'نتیجهٔ صوت: {len(accepted)} پذیرفته، {len(excluded)} حذف؛ {counts}.', flush=True)
+    discrepancies = sum(r['compressed_length_review_required'] for r in accepted)
+    print(f'اختلاف طول اعلامی و decode در MP3: {discrepancies}؛ مدت از نمونه‌های واقعی محاسبه شد؛ این اختلاف‌ها نیازمند بازبینی‌اند و gate باز است.', flush=True)
     print('علت حذف‌ها: ' + json.dumps(dict(Counter(r['reason_code'] for r in excluded)), ensure_ascii=False)
           + '؛ جزئیات خصوصی: private/exclusions-audio.jsonl؛ خلاصه: review/audio-summary.json', flush=True)
     if any(s['clips'] < config['minimum_clips_per_split'] for s in summary.values()):
@@ -506,6 +546,9 @@ def finalize(args):
     for name in ('audio-summary.json', 'tokenizer-summary.json'):
         if not (args.run / 'review' / name).is_file():
             blockers.append('Missing ' + name)
+    if (args.run / 'review/audio-summary.json').is_file():
+        if read(args.run / 'review/audio-summary.json').get('compressed_length_review_required'):
+            blockers.append('MP3 reported/decoded length discrepancy requires independent source-integrity review')
     if not (args.run / 'tests-passed.json').is_file():
         blockers.append('Kaggle tests have not passed')
     if lock['unmapped_exposure_rows']:

@@ -42,6 +42,49 @@ class TextPolicyTests(unittest.TestCase):
         self.assertEqual(normalize('C++ foo@example.com'), 'C foo example com')
 
 
+class BoundedDecodeTests(unittest.TestCase):
+    def decode(self, data, reported, format_='MP3'):
+        class FakeSource:
+            samplerate, channels, frames, format = 1000, 1, reported, format_
+            position = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def read(self, frames, **kwargs):
+                result = data[self.position:self.position + frames]
+                self.position += len(result)
+                return result
+
+        with patch('soundfile.SoundFile', return_value=FakeSource()):
+            return pilot.decode_bounded('fake-no-audio-read.mp3',
+                dict(clip_seconds_min=1, clip_seconds_max=12))
+
+    def test_mp3_length_estimate_is_evidence_not_duration_or_invalid_decode(self):
+        import numpy as np
+        data, rate, evidence = self.decode(np.zeros((2000, 1), dtype='float32'), 2304)
+        self.assertEqual(len(data) / rate, 2)
+        self.assertEqual(evidence['original_frame_delta'], -304)
+        self.assertTrue(evidence['compressed_length_review_required'])
+        self.assertTrue(evidence['decoder_eof'])
+
+    def test_nonfinite_empty_and_over_budget_still_fail(self):
+        import numpy as np
+        for data, reason in ((np.full((2000, 1), np.nan), 'Nonfinite'),
+                             (np.empty((0, 1)), 'Empty'),
+                             (np.zeros((12001, 1)), 'duration outside')):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.decode(data, len(data))
+
+    def test_lossless_frame_mismatch_still_fails(self):
+        import numpy as np
+        with self.assertRaisesRegex(ValueError, 'frame count mismatch'):
+            self.decode(np.zeros((2000, 1)), 2304, format_='WAV')
+
+
 class AccessProbeTests(unittest.TestCase):
     class Raw(io.BytesIO):
         def read(self, size=-1, decode_content=False):
