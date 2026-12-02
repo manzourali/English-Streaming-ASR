@@ -1,0 +1,397 @@
+# راهنمای مستقل Kaggle: English LibriCSS evaluation
+
+این فاز برای ارزیابی انگلیسی checkpoint رسمی **SURT Base آزمون 1A** است؛ ادامهٔ مرحلهٔ ۳
+فارسی، آموزش یا بستن gate مرحلهٔ ۲ نیست. اجرا، تست، دریافت و پردازش صوت و بارگذاری وزن
+فقط در Kaggle انجام می‌شوند. هیچ مرحلهٔ پذیرفته‌شدهٔ قبلی دوباره اجرا نمی‌شود.
+
+[بازبینی سورس/پروتکل](experiments/surt_libricss_eval_preparation_2026-12-02.md) و
+[قرارداد ورودی و مانع دریافت محدود](SURT_LIBRICSS_EVAL_INPUT_CONTRACT_FA.md) را بخوانید.
+روش اصلی از قبل فریز است: SDM کانال صفر، loudness=-23 LUFS، Base انگلیسی بدون adaptation،
+whole-file B=1/FP32 با chunk=32 و left chunks=4، modified_beam_search با beam=4.
+این اجرا packet-by-packet زنده، diarization یا بازتولید عدد مقاله نیست.
+
+## پیش‌نیاز واقعی؛ هنوز نتیجهٔ اجرا وجود ندارد
+
+کاربر ابتدا تغییرات را commit و push می‌کند. SHA نهایی اکنون قابل پیش‌بینی نیست.
+یک فایل کوچک `project-commit.txt` با **فقط SHA کامل ۴۰حرفی همان commit push‌شده** به ورودی
+خصوصی Kaggle اضافه کنید. سلول ۱ دقیقاً یک فایل با این نام می‌پذیرد، آن SHA را fetch و
+checkout می‌کند و SHA را در run ثبت می‌کند. هیچ placeholder اجرایی یا checkout از
+HEAD شناور نداریم؛ بدون این ورودی عمداً توقف می‌کند.
+
+همچنین این ورودی‌ها باید واقعاً موجود باشند:
+
+- یک input خصوصی استخراج‌شدهٔ رسمی LibriCSS با `provenance.json` طبق قرارداد؛ نبود آن
+  مانع داده است. downloader کامل Lhotse/Google Drive اجرا نمی‌شود.
+- سه asset رسمی انگلیسی با hashهای 1A، در cache موفق قدیمی یا input خصوصی. بستهٔ کوچک
+  review وزن ندارد و برای این کار کافی نیست. وزن فارسی mini پذیرفته نیست.
+- GPU تکی؛ همان محیط Python 3.12.10 و freeze قبلی. session تازه محیط را از pinها می‌سازد.
+
+سقف‌های dataset/weight network=0، source=4GiB، metadata=16MiB، disk فاز=4GiB،
+inventory=600s، inference=1800s و حداکثر ۲۸ crop/۱۶۸۰ثانیه در config صریح‌اند. download
+code/dependency از این حساب صفر شبکهٔ داده جداست. corpus کامل ۶٬۴۰۷٬۲۹۷٬۶۳۷ بایت ZIP
+مشاهده‌شده دارد و فضای استخراج کامل احراز نشده؛ خارج از پیش‌فرض است.
+
+در session تازه می‌توان **یک** آرشیو restart خصوصی این فاز و archive-index اصلی آن را
+نیز متصل کرد. سلول ۱ archive را فقط پس از تطبیق hash، پیش از ساخت ledger attempt تازه،
+بازیابی می‌کند. input مربوط به restart دیگری متصل نکنید. اگر تنها آرشیو listening دارید،
+برای شنیدن کافی است، اما environment/وزن/ledger را بازیابی نمی‌کند.
+
+هر block یک سلول مستقل است و با `%%bash` شروع می‌شود. هیچ state شلی از سلول قبلی لازم
+نیست. log کامل خصوصی در `runs/<RUN_ID>/logs/` ذخیره می‌شود؛ خروجی notebook خلاصهٔ واقعی
+تعداد/خطا/مسیر است. Run ID خودکار و یکتا ساخته می‌شود. شکست با ID تازه دنبال می‌شود؛
+output/cache/ledger قبلی پاک نمی‌شوند. `active-run.txt` فقط اشاره‌گر attempt جاری است.
+
+## سلول ۱ — checkout SHA دقیق، بازیابی اختیاری و attempt مستقل
+
+این سلول فقط code و metadata کوچک می‌گیرد. مسیر project/Icefall قبلی را تغییر نمی‌دهد.
+اگر checkout اختصاصی قبلی ویرایش محلی دارد، توقف می‌کند.
+
+```bash
+%%bash
+set -euo pipefail
+export EVAL=/kaggle/working/surt-libricss-eval
+export PROJECT="$EVAL/project"
+mkdir -p "$EVAL"
+BOOT_LOG="$EVAL/bootstrap-$(date -u +%Y%m%dT%H%M%S)-$$.log"
+printf 'Preparing exact source; full private log: %s\n' "$BOOT_LOG"
+set +e
+(
+set -euo pipefail
+PROJECT_COMMIT="$(python3 - <<'PY'
+from pathlib import Path
+import re
+files=list(Path('/kaggle/input').rglob('project-commit.txt'))
+if len(files)!=1:
+    raise SystemExit('Need exactly one project-commit.txt containing the actual pushed commit SHA')
+sha=files[0].read_text().strip()
+if not re.fullmatch('[0-9a-f]{40}',sha):
+    raise SystemExit('project-commit.txt must contain only a full lowercase pushed SHA')
+print(sha)
+PY
+)"
+REMOTE=https://github.com/manzourali/English-Streaming-ASR.git
+if [ -d "$PROJECT/.git" ]; then
+  test "$(git -C "$PROJECT" remote get-url origin)" = "$REMOTE"
+  test -z "$(git -C "$PROJECT" status --porcelain)"
+else
+  test ! -e "$PROJECT"
+  git clone --filter=blob:none --no-checkout "$REMOTE" "$PROJECT"
+fi
+git -C "$PROJECT" fetch --no-tags origin "$PROJECT_COMMIT"
+git -C "$PROJECT" checkout --no-overwrite-ignore --detach "$PROJECT_COMMIT"
+test "$(git -C "$PROJECT" rev-parse HEAD)" = "$PROJECT_COMMIT"
+test -f "$PROJECT/scripts/surt_libricss_eval/pipeline.py"
+# Restore at most one explicitly attached PRIVATE restart/index pair. No deletion.
+python3 - <<'PY'
+from pathlib import Path
+import json,subprocess,sys,os
+root=Path('/kaggle/input'); pairs=[]
+for index in root.rglob('*archive-index-*.json'):
+    obj=json.loads(index.read_text())
+    for name,meta in obj['files'].items():
+        if '-restart-PRIVATE-' in Path(name).name:
+            for archive in root.rglob(Path(name).name):
+                pairs.append((archive,meta['sha256']))
+if len(pairs)>1:
+    raise SystemExit('Multiple private restarts attached; retain only the intended input')
+if pairs:
+    archive,digest=pairs[0]
+    subprocess.run([sys.executable,os.environ['PROJECT']+'/scripts/surt_libricss_eval/pipeline.py',
+                    'restore',str(archive),'--sha256',digest],check=True)
+else:
+    print('No prior restart attached; preserving any existing cache/ledger')
+PY
+RUN_ID="en-libricss-$(date -u +%Y%m%dT%H%M%S)-$(python3 -c 'import secrets; print(secrets.token_hex(3))')"
+export RUN="$EVAL/runs/$RUN_ID"
+python3 "$PROJECT/scripts/surt_libricss_eval/pipeline.py" init "$RUN"
+printf '%s\n' "$RUN" > "$EVAL/active-run.txt"
+printf 'Pinned project SHA: %s; fresh run: %s\n' "$PROJECT_COMMIT" "$RUN"
+) > "$BOOT_LOG" 2>&1
+STATUS=$?
+set -e
+tail -n 10 "$BOOT_LOG"
+if [ "$STATUS" -eq 0 ]; then
+  RUN="$(cat "$EVAL/active-run.txt")"
+  cp "$BOOT_LOG" "$RUN/logs/$(basename "$BOOT_LOG")"
+fi
+exit "$STATUS"
+```
+
+## سلول ۲ — محیط همان pinهای پذیرفته‌شده
+
+در session موفق قبلی محیط دوباره نصب نمی‌شود. در session تازه uv=0.8.22 و همان Python و
+requirements 1A استفاده می‌شوند. فقط `pyloudnorm==0.1.1` برای loudness رسمی SDM و
+`future==1.0.0` موردنیاز آن افزوده شده‌اند؛ SHA wheelها در requirements-extra ثبت است.
+numpy/scipy فعلی نیازهای آن را تأمین می‌کنند. نصب extra با `--no-deps --require-hashes`
+از ارتقای Torch/CUDA جلوگیری می‌کند؛ `pip check` و audit قبل و بعد لازم‌اند.
+در drift، pin را تغییر ندهید؛ log را حفظ و محیط درست را بازیابی کنید.
+
+```bash
+%%bash
+set -euo pipefail
+export EVAL=/kaggle/working/surt-libricss-eval
+export PROJECT="$EVAL/project"
+export RUN="$(cat "$EVAL/active-run.txt")"
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 02-environment bash <<'SH'
+set -euo pipefail
+export UV_LINK_MODE=copy
+unset UV_SYSTEM_PYTHON
+if [ ! -x /kaggle/working/surt-venv-py312/bin/python ]; then
+  mkdir -p "$EVAL/uv-bin"
+  curl -LsSf https://astral.sh/uv/0.8.22/install.sh | env UV_INSTALL_DIR="$EVAL/uv-bin" UV_NO_MODIFY_PATH=1 sh
+  "$EVAL/uv-bin/uv" venv --seed --python 3.12.10 /kaggle/working/surt-venv-py312
+  source /kaggle/working/surt-venv-py312/bin/activate
+  python -m pip install -r "$PROJECT/configs/surt_base/requirements-kaggle.txt" \
+    --extra-index-url https://download.pytorch.org/whl/cu121 \
+    -f https://k2-fsa.github.io/k2/cuda.html \
+    -f https://csukuangfj.github.io/kaldifeat/cuda.html
+fi
+source /kaggle/working/surt-venv-py312/bin/activate
+python "$PROJECT/scripts/surt_base/dependencies.py" --report "$RUN/logs/dependencies-before-$(date -u +%s)-$$.json"
+python -m pip check
+if ! python - <<'PY'
+import importlib.metadata as m
+assert m.version('pyloudnorm')=='0.1.1' and m.version('future')=='1.0.0'
+PY
+then
+  python -m pip install --no-deps --require-hashes --only-binary=:all: \
+    --constraint "$PROJECT/configs/surt_base/requirements-kaggle.txt" \
+    -r "$PROJECT/configs/surt_libricss_eval/requirements-extra.txt"
+fi
+python -m pip check
+python "$PROJECT/scripts/surt_base/dependencies.py" --report "$RUN/logs/dependencies-after-$(date -u +%s)-$$.json"
+python -m pip list --format=json > "$RUN/logs/environment-packages-$(date -u +%s)-$$.json"
+printf 'Pinned 1A environment validated; SDM loudness dependencies installed without dependency upgrades.\n'
+SH
+```
+
+اگر wheelhouse خصوصیِ قبلی دارید، می‌توانید نصب محیط مفقود را با `--no-index
+--find-links` از همان wheelhouse دارای SHA256SUMS انجام دهید؛ نسخه‌ها و audit ثابت بمانند.
+archive کوچک restart این فاز venv را شامل نمی‌شود؛ restore محیط یعنی بازسازی freeze، نه
+فرض وجود محیط Kaggle پیشین.
+
+## سلول ۳ — checkout اختصاصی recipe و تأیید source
+
+این مرحله وزن/داده نمی‌گیرد و وزن cache‌شدهٔ 1A را تغییر نمی‌دهد. تنها patch sampler
+از پیش پذیرفته‌شده اعمال می‌شود. pretrained.py دست‌نخورده می‌ماند؛ runner جدید مدل را
+مستقیماً با اجزای واقعی upstream اجرا می‌کند.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 03-source bash <<'SH'
+set -euo pipefail
+REV=f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1
+if [ ! -d "$ICEFALL/.git" ]; then
+  test ! -e "$ICEFALL"
+  git clone --filter=blob:none --no-checkout https://github.com/k2-fsa/icefall.git "$ICEFALL"
+  git -C "$ICEFALL" fetch --no-tags origin "$REV"
+  git -C "$ICEFALL" checkout --detach "$REV"
+fi
+test "$(git -C "$ICEFALL" rev-parse HEAD)" = "$REV"
+python "$PROJECT/scripts/surt_libricss_eval/source.py" "$ICEFALL" "$RUN"
+SH
+```
+
+## سلول ۴ — ورودی خصوصی واقعی و assetهای رسمی موجود
+
+Discovery فقط ورودی mountشده و cache موجود را می‌خواند. دقیقاً یک root دادهٔ معتبر باید
+متصل باشد. در نبود آن `data-blocker.json` ایجاد می‌شود؛ در نبود وزن درست
+`asset-blocker.json` می‌ماند. دانلود کامل یا جایگزینی خودکار نداریم. پس از این شکست،
+سلول آرشیو همچنان قابل اجراست؛ برای تلاش بعد ID تازه و ورودی صحیح لازم است.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 04-inputs bash <<'SH'
+set -euo pipefail
+python "$PROJECT/scripts/surt_libricss_eval/inputs.py" assets "$RUN"
+python "$PROJECT/scripts/surt_libricss_eval/inputs.py" data "$RUN"
+SH
+```
+
+## سلول ۵ — تست‌های قرارداد و scorer؛ فقط Kaggle
+
+این fixtureها شواهد کیفیت recognition نیستند. تست جابه‌جایی شاخه، خروجی خالی، ترتیب و
+مرز utterance، بیش از دو گوینده، تفاوت PI/ORC، micro-average، عدم قطع جمله و وجود WAV در
+listening و نبود متن خصوصی در review اجرا می‌شود. هیچ مرحلهٔ آموزشی تست نمی‌شود.
+در شکست این سلول inference را اجرا نکنید؛ آرشیو بگیرید. `tests-passed.json` فقط پس از
+exit=0 ایجاد می‌شود؛ شروع inference وجود آن و تطبیق hash تست‌ها را می‌خواهد.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 05-tests bash <<'SH'
+set -euo pipefail
+python -m unittest discover -s "$PROJECT/tests" -p test_surt_libricss_eval.py -v
+python - <<'PY'
+import os
+from pathlib import Path
+from eval_common import write,sha256
+run=Path(os.environ['RUN']); project=Path(os.environ['PROJECT'])
+write(run/'tests-passed.json',dict(status='passed', execution='Kaggle only',
+      test_source_sha256=sha256(project/'tests/test_surt_libricss_eval.py'),
+      fixtures_are_asr_quality_evidence=False))
+print('Scoring/selection/packaging contract tests passed; not ASR quality evidence:',run/'tests-passed.json')
+PY
+SH
+```
+
+## سلول ۶ — inventory، انتخاب و فریز پیش از inference
+
+کل transcriptهای recordingهای موجود استفاده می‌شوند. seed ثابت است؛ شروط هر بازه،
+دو گویندهٔ متمایز در کل بازه، مدت ۱۰–۶۰ثانیه و جملات کامل‌اند. حداقل سه session ترجیح
+دارد؛ کمبود آن در گزارش limitation است. هدف ۲۸ نمونه است؛ تعداد کمتر با علت ثبت می‌شود.
+پس از decode هیچ نمونه‌ای جایگزین نمی‌شود. نسبت رسمی شرط و overlap مرجع crop جدا هستند.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 06-selection bash <<'SH'
+set -euo pipefail
+DATA_INPUT="$(python -c 'import os,json; print(json.load(open(os.environ["RUN"]+"/data-input.json"))["path"])')"
+timeout 660s python "$PROJECT/scripts/surt_libricss_eval/selection.py" "$RUN" "$DATA_INPUT"
+SH
+```
+
+`selection-seal.json` hash config، manifest، inventory، selection report و provenance را
+ثبت می‌کند. سورس snapshot/hashها هم بررسی می‌شوند. نمونه‌های آسان یا موفق پس از decode
+جایگزین نمی‌شوند. کمبودِ recording متصل‌شده، نمونه‌گیری را availability-biased می‌کند.
+
+## سلول ۷ — extraction دقیق SDM و مرجع کامل
+
+کانال صفر raw ضبط خوانده می‌شود و loudness رسمی با Lhotse به −23 LUFS می‌رود. input.wav
+به‌صورت FLOAT ذخیره می‌شود تا clipping/quantization اضافه نشود؛ همین فایل مجدداً برای
+inference خوانده و hash آن بررسی می‌شود. سایر کانال‌ها میانگین گرفته نمی‌شوند.
+متن خام و normalized هر جمله، زمان مرجع، گوینده، source hash و offset حفظ می‌شوند.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 07-extraction \
+  timeout 900s python "$PROJECT/scripts/surt_libricss_eval/pipeline.py" extract "$RUN"
+```
+
+شکست extraction در پوشهٔ همان نمونه می‌ماند؛ مرجع حذف نمی‌شود. input.wav فاقد extraction
+موفق به‌عنوان صوت معتبر در index معرفی نمی‌شود. کنترل duplicate PCM دقیق است؛ عدم تکرار
+بازکدگذاری‌شده یا شباهت معنایی صوت اثبات نشده است.
+
+## سلول ۸ — inference واقعی strict، warmup و منابع
+
+Hash سه asset انگلیسی، نسخهٔ محیط و سورس واقعی نصب‌شده، معماری، هویت tokenها و کل
+missing/unexpected/shape keys قبل از decode بررسی می‌شوند. checkpoint واقعی strict=True
+load می‌شود؛ FP32 و TF32 غیرفعال است. تغییر checkpoint یا decoder، config/نام/pin مستقل
+و تصمیم پیش از test می‌خواهد؛ انتخاب بهترین روش پس از مشاهدهٔ نتیجه مجاز نیست.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 08-inference bash <<'SH'
+set -euo pipefail
+ASSETS="$(python -c 'import os,json; print(json.load(open(os.environ["RUN"]+"/assets.json"))["path"])')"
+timeout --signal=TERM --kill-after=30s 2100s \
+  python "$PROJECT/scripts/surt_libricss_eval/inference.py" "$RUN" "$ICEFALL" "$ASSETS"
+SH
+```
+
+یک warmup برای هر نمونه و سپس اندازه‌گیری با CUDA sync قبل/بعد، feature/decode seconds،
+RTF و peak allocated/reserved VRAM ثبت می‌شود. RTF decoding زمان load/IO/warmup نیست؛
+wall کل run جداست. timeout بیرونی حفاظت نهایی در hang کرنل است؛ حدود داخلی به‌صورت best
+effort بین فراخوانی‌ها اعمال می‌شوند. OOM/timeout/decode failure/متن خالی گزارش می‌شوند.
+پس از خطا، **سلول ۹ و ۱۰ را اجرا کنید**؛ آنها مدل را دوباره load نمی‌کنند.
+
+`branch_0.txt` و `branch_1.txt` متن خام دو خروجی‌اند؛ نامشان speaker_1/2 نیست.
+`predictions.json` token ID، branch و emission index/time اسمی upstream را دارد.
+این زمان مرز کلمه نیست؛ oracle scorer و زمان مرجع در فایل‌های جدا و با برچسب جدا هستند.
+هیچ خروجی waveform جداسازی‌شده‌ای تولید نمی‌شود.
+
+## سلول ۹ — scoring، CSV، گزارش فارسی و index شنیداری
+
+حتی اگر load مدل یا اجرای یک نمونه شکست خورد، این سلول را اجرا کنید. نبود prediction
+با status=failed و دو branch خالی امتیاز می‌گیرد؛ شکست بی‌صدا از denominator حذف نمی‌شود.
+اگر انتخاب فریز نشده باشد، scoring معنایی ندارد و متوقف می‌شود؛ آرشیو همچنان ممکن است.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/surt-libricss-eval/project/scripts/surt_libricss_eval/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 09-score-report \
+  timeout 600s python "$PROJECT/scripts/surt_libricss_eval/pipeline.py" score "$RUN"
+```
+
+ORC اصلی با MeetEval=0.4.3 و همان interface لیست utteranceهای زمان‌مرتب recipe است.
+PI هر گوینده را زمان‌مرتب concatenate و روی permutation دو branch کمینه می‌کند؛ برای
+بیش از/کمتر از دو speaker مقدار N/A دارد. هر دو مرجع/hypothesis از normalization v1
+یکسان عبور می‌کنند. تجمیع از مجموع errors/words، و خلاصهٔ overlap، controls و هر شرط
+جداست. تمام نمونه‌ها در HTML هستند؛ oracle assignment خروجی diarization مدل نیست.
+
+برای نمایش در notebook، در یک سلول نمایشی Python اختیاری از `IPython.display.IFrame`
+با مسیر واقعی index چاپ‌شده استفاده کنید؛ اگر Kaggle پخش relative WAV در iframe را
+محدود کرد، بستهٔ listening را خصوصی دریافت و index.html کنار samples/ را باز کنید.
+هیچ لینک بیرونی، کتابخانهٔ CDN یا سرویس انتشار لازم نیست.
+
+## سلول ۱۰ — review، listening و restart حتی پس از شکست
+
+این سلول فقط Python استاندارد می‌خواهد و در شکست ساخت محیط هم قابل اجراست. آرشیوهای
+تکراری نام یکتا دارند. فایل موجود overwrite نمی‌شود. اگر asset هنوز پیدا/تأیید نشده،
+restart همان شواهد/ledger را نگه می‌دارد و صریحاً `restart_has_model=false` می‌نویسد.
+در کمبود فضای دیسک archive با مانع صریح متوقف می‌شود؛ cache یا ledger را پاک نکنید.
+
+```bash
+%%bash
+set -euo pipefail
+export EVAL=/kaggle/working/surt-libricss-eval
+export PROJECT="$EVAL/project"
+export RUN="$(cat "$EVAL/active-run.txt")"
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 10-archive bash <<'SH'
+set -euo pipefail
+ASSET_ARGS=()
+if [ -f "$RUN/assets.json" ]; then
+  ASSETS="$(python3 -c 'import os,json; print(json.load(open(os.environ["RUN"]+"/assets.json"))["path"])')"
+  ASSET_ARGS=(--assets "$ASSETS")
+fi
+timeout 660s python3 "$PROJECT/scripts/surt_libricss_eval/pipeline.py" archive "$RUN" "${ASSET_ARGS[@]}"
+SH
+```
+
+مسیر تمام خروجی‌ها و سه آرشیو در پایان چاپ می‌شوند:
+
+| خروجی | محتوا و کاربرد |
+| --- | --- |
+| `runs/<ID>/manifest.json`, `config.json`, `selection-seal.json` | انتخاب immutable پیش از inference، seed و hashها؛ manifest خصوصی است |
+| `samples/<sample>/input.wav` | همان SDM/loudness-normalized واقعی خوانده‌شده توسط مدل |
+| `reference.json`, `reference.txt` | تمام جملات، raw/normalized، زمان مرجع و speaker |
+| `branch_0.txt`, `branch_1.txt`, `predictions.json` | خروجی خام دو شاخه، emission با منشأ و status؛ fallback شکست با برچسب |
+| `samples/<sample>/scores.json` | S/D/I/words، ORC اصلی و PI، انتساب oracle با برچسب |
+| `index.html` | پخش WAV، مرجع، هر دو شاخه و امتیاز **تمام** نمونه‌ها |
+| `results.csv`, `summary.json`, `report.fa.md` | micro-WER، شروط و کنترل‌ها، failures و محدودیت‌ها |
+| `archives/*-review-*.tar.gz` | allowlist کوچکِ config/source و آمار؛ بدون صوت/وزن/manifest/متن خصوصی/log خصوصی |
+| `archives/*-listening-PRIVATE-*.tar.gz` | index، صوت‌های واقعاً موجود و همهٔ متن‌ها/امتیازهای منتخب؛ خصوصی |
+| `archives/*-restart-PRIVATE-*.tar.gz` | همان run و cache/ledger و در صورت دسترسی assetهای رسمی؛ خصوصی |
+| `archives/*-archive-index-*.json` | SHA/اندازهٔ هر آرشیو، تعداد WAV، وضعیت وزن و دستور بازیابی |
+
+آرشیو، وجود تمام input.wavهای موجود در listening را کنترل می‌کند. در شکست استخراج،
+فایل صوتی قابل‌اعتماد وعده داده نمی‌شود؛ علت و مرجع آن نمونه می‌ماند. review را جای
+listening یا restart معرفی نکنید. اگر Kaggle extraction خصوصی را محدود می‌کند، با
+dataset خصوصیِ دارای شرایط معتبر بازیابی کنید؛ داده و وزن به Git اضافه نمی‌شوند.
+
+## تفسیر نتیجه و تصمیم بعدی
+
+موفقیت فنی یعنی قراردادها و تمام مراحل مشخصاً موفق بوده‌اند؛ `scoring_status=completed` فقط
+تمام‌شدن امتیازدهی است و حتی با شکست همهٔ decodeها ممکن است؛ `technical_pipeline` جداگانه
+تکمیل مراحل فنی یا ناقص/مسدودبودن آن‌ها را نشان می‌دهد و پذیرش خودکار نیست. کیفیت recognition به
+امتیازها و شنیدن واقعی هر دو گفتار نیاز دارد. ستون‌های ORC/PI هم‌معنی نیستند و تفاوتشان
+می‌تواند ناشی از جابه‌جایی گوینده بین branchها باشد. ۲۸ نمونه برای تأیید/رد کلی مقاله
+کافی نیست؛ adaptation/segmentation/زیرمجموعهٔ متفاوت اجازهٔ ادعای بازتولید اعداد را نمی‌دهد.
+
+در کیفیت ضعیف، به ترتیب checkpoint/tokenizer، SDM/loudness، feature contract، alignment
+مرجع، context/beam و scorer را با artifactها بررسی کنید. بدون تغییر انتخاب براساس test،
+محدودیت را گزارش کنید. تشخیص شنیداری «هر دو گفتار دیده شده‌اند» ابتدا UNREVIEWED است؛
+runner آن را از وجود دو branch نتیجه نمی‌گیرد. هیچ نتیجهٔ این فاز gate مرحلهٔ ۲ فارسی
+را نمی‌بندد یا اجازهٔ آموزش/مرحلهٔ ۳/FastMSS نمی‌دهد.

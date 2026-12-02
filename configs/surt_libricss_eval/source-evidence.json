@@ -1,0 +1,41 @@
+{
+  "checked_on": "2026-12-02",
+  "kind": "small official metadata/source inspection; no corpus/weights",
+  "official_archive": {
+    "landing_page": "https://drive.google.com/file/d/1Piioxd5G_85K9Bhcr8ebdhXx0CnaHy7l/view",
+    "name": "for_release.zip",
+    "observed_bytes": 6407297637,
+    "sha256": null,
+    "extracted_bytes": null,
+    "subset_download_verified": false,
+    "landing_response_retained": false
+  },
+  "hf_exp_directories": [
+    {
+      "path": "exp/surt_base",
+      "git_tree_oid": "7912919e13db6c4b3a43f07ad8998c3fbd0210b0"
+    },
+    {
+      "path": "exp/surt_base_adapt",
+      "git_tree_oid": "0471f51daefa3b2824f6aa9b651166dd8f64af42"
+    },
+    {
+      "path": "exp/surt_large",
+      "git_tree_oid": "267be4757b35e8692678b93e9366a1de5c8d2f38"
+    },
+    {
+      "path": "exp/surt_large_adapt",
+      "git_tree_oid": "3dffa78c74d0df94a8958af9a43bdd46ad00728a"
+    }
+  ],
+  "selected_checkpoint": "exp/surt_base/pretrained.pt",
+  "adapted_checkpoint_directory": "exp/surt_base_adapt",
+  "adaptation_protocol": "train_adapt.py trains on libricss split=dev for ihm-mix and sdm; compute_fbank_libricss.py maps session0 to dev and others to test",
+  "sources": {
+    "hf_exp_tree": "https://huggingface.co/api/models/desh2608/icefall-surt-libricss-dprnn-zipformer/tree/5413ea7aac8d667d36127260ce5fa54253d74270/exp",
+    "recipe": "https://github.com/k2-fsa/icefall/tree/f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1/egs/libricss/SURT",
+    "libricss": "https://github.com/chenzhuo1011/libri_css/tree/9e3b7b0c9bffd8ef6da19f7056f3a2f2c2484ffa",
+    "pyloudnorm": "https://pypi.org/pypi/pyloudnorm/0.1.1/json",
+    "future": "https://pypi.org/pypi/future/1.0.0/json"
+  }
+}

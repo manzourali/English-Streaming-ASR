@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "icefall_revision": "f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1",
+  "inherits": "configs/surt_base/pins.json",
+  "checkpoint_type": "base; exp/surt_base/pretrained.pt; not adapted",
+  "source_sha256": {
+    "egs/libricss/SURT/dprnn_zipformer/pretrained.py": "4d20478b543c23cbfeab99df2ae1f9eb581004e48cedc3c14ba75595ec583d6e",
+    "egs/libricss/SURT/dprnn_zipformer/decode.py": "70562ea6453613b25efbf752ca33aa80ab175be42c950fca28a5f2f6404d93ca",
+    "egs/libricss/SURT/dprnn_zipformer/train.py": "e3c5f6b4d453ec6ed31a69ee140a8187501d0a9fe87fb2d9871de410ade59b5d",
+    "egs/libricss/SURT/dprnn_zipformer/model.py": "f16830b5c687f6f55c755358f6011db9a1698535994e0fdffa3d4bc00f86c40f",
+    "egs/libricss/SURT/dprnn_zipformer/beam_search.py": "d7765b98d65d10c60dd884a09ab9cf94cbed0c9b1558ee67d8ed8123d2d63d8d",
+    "egs/libricss/SURT/dprnn_zipformer/asr_datamodule.py": "68e3a42ad3ffa2fac1e62ff9af26e0118ce67b7b95a767c3574312fb915abfae",
+    "egs/libricss/SURT/local/compute_fbank_libricss.py": "1da74ae57247bb43a939b00408ffe8da4cbafd614d11c1705d66000b6f060aaa",
+    "icefall/utils.py": "5cbdc3a5d532387e6b5c1f8e6898b9bde27b67d6d5d9c453868cadbd3860294d",
+    "egs/libricss/SURT/dprnn_zipformer/train_adapt.py": "608880e7873c87150b101e5ba55d612819e8e6df8f85954fd3d84c4c1d77a3b6"
+  },
+  "upstream": {
+    "libri_css": {
+      "revision": "9e3b7b0c9bffd8ef6da19f7056f3a2f2c2484ffa",
+      "source_sha256": "48d7e78349996ff1fd03dd0b2f3f13bc8df284e46372d0fd448c872923392a97"
+    },
+    "lhotse": {
+      "revision": "d72ceb0ed13ef61e9bccef8daba6992688387e4c",
+      "source_sha256": "d2039301c7812ae22c31b154b507f1080bab5bead4ef8951d4c05149451cea7b"
+    },
+    "meeteval": {
+      "revision": "badcd3c7cf82f98d2ac1f292801fbe6e9093ee2f",
+      "source_sha256": "de6f491d99b67328fe7dbdd89efac342378ea10c90438faaa2f09abd681d3bb6"
+    }
+  },
+  "installed_source_sha256": {
+    "lhotse/recipes/libricss.py": "d2039301c7812ae22c31b154b507f1080bab5bead4ef8951d4c05149451cea7b",
+    "lhotse/features/kaldifeat.py": "42834e883834923e278a9854075b7df2c7ecd57bdb4a8dc50de5f04affbd2250",
+    "lhotse/augmentation/loudness.py": "65dcd60b3edbccfed745619cafc36190b8e64d27456cfde501e2bb15fb914d43",
+    "meeteval/wer/wer/orc.py": "de6f491d99b67328fe7dbdd89efac342378ea10c90438faaa2f09abd681d3bb6"
+  },
+  "packages": {
+    "lhotse": "1.33.0",
+    "meeteval": "0.4.3",
+    "pyloudnorm": "0.1.1",
+    "future": "1.0.0"
+  }
+}
