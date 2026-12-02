@@ -19,13 +19,20 @@ def write(path, value):
     """Immutable stage artifacts; interrupted writes never look complete."""
     path = Path(path)
     content = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
+    if path.exists():
+        raise FileExistsError(f'Immutable artifact already exists: {path}; previous evidence was preserved')
     with tempfile.NamedTemporaryFile(mode='w', prefix=path.name + '.partial-', dir=path.parent, delete=False) as stream:
         stream.write(content)
         stream.flush()
         os.fsync(stream.fileno())
         temporary = Path(stream.name)
     # link() fails if the final name exists; unlike rename it never overwrites.
-    os.link(temporary, path)
+    try:
+        os.link(temporary, path)
+    except FileExistsError:
+        # Remove only this call's unpublished temporary, never prior artifacts.
+        temporary.unlink()
+        raise FileExistsError(f'Immutable artifact already exists: {path}; previous evidence was preserved') from None
     temporary.unlink()
 
 

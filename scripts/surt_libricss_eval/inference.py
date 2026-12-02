@@ -16,6 +16,45 @@ def timeout_handler(signum, frame):
     raise TimeoutError('Frozen per-sample inference wall time budget exceeded')
 
 
+def require_fresh_inference(run):
+    """Handle repeat clicks BEFORE imports, validation, writes or GPU work.
+
+    A failed attempt remains failed. Re-running must reveal its first failure,
+    not replace its marker or silently choose another set of predictions.
+    """
+    started = run / 'inference-started.json'
+    failure = run / 'inference-failure.json'
+    completed = run / 'inference-completed.json'
+    if failure.exists():
+        previous = read(failure)
+        reason = str(previous.get('reason', 'see failure file'))
+        if len(reason) > 1600:
+            reason = reason[:1600] + ' ... [truncated; full original preserved in failure file]'
+        raise SystemExit(
+            f'Inference previously FAILED for {run.name}; no model was loaded or rerun. '
+            f'Original failure ({previous.get("error_type", "unknown")}): {reason}. '
+            f'Evidence: {failure}. Preserve this run and use cells 9/10; fix the original error before a fresh attempt. '
+            'Do not delete inference-started.json to retry.')
+    if completed.exists():
+        previous = read(completed)
+        print(f'Existing inference result retained for {run.name}: '
+              f'{previous.get("success", "unknown")} completed, {previous.get("failed", "unknown")} failed. '
+              f'No model load, no re-decode; continue with cells 9/10. Report: {completed}')
+        return False
+    if started.exists():
+        raise SystemExit(
+            f'Inference already STARTED for {run.name}, with no terminal result. '
+            'It may still be running or may have been interrupted. No second model was loaded. '
+            f'Inspect {run / "logs"} and preserve/archive the attempt; do not delete the marker.')
+    leftovers = [run / name for name in ('runtime.json', 'checkpoint-contract.json', 'scoring-started.json')
+                 if (run / name).exists()]
+    leftovers += list((run / 'samples').glob('*/predictions.json'))
+    if leftovers:
+        raise SystemExit(f'Existing inference/scoring evidence without a start marker: {leftovers}. '
+                         'No files overwritten; preserve/archive and use a fresh attempt.')
+    return True
+
+
 def audit(run, icefall, assets):
     sys.path.insert(0, str(ROOT / 'scripts/surt_base'))
     from dependencies import audit as dependency_audit, require
@@ -127,13 +166,20 @@ def main():
     p.add_argument('assets', type=Path)
     args = p.parse_args()
     run = args.run
+    if not require_fresh_inference(run):
+        return
     rows, cfg = selection(run), config(run)
     tests = read(run / 'tests-passed.json')
     if (tests.get('status') != 'passed' or tests.get('execution') != 'Kaggle only'
             or tests['test_source_sha256'] != sha256(ROOT / 'tests/test_surt_libricss_eval.py')):
         raise RuntimeError('Kaggle contract tests must pass for these exact test bytes before inference')
     # Record the attempt BEFORE any import/load so a failure remains visible.
-    write(run / 'inference-started.json', dict(samples=len(rows), method=cfg['decode']))
+    try:
+        write(run / 'inference-started.json', dict(samples=len(rows), method=cfg['decode']))
+    except FileExistsError:
+        # Another process may have acquired the immutable marker after our check.
+        require_fresh_inference(run)
+        raise SystemExit('Concurrent inference start refused; preserve the first attempt.') from None
     if not rows:
         raise RuntimeError('No frozen eligible samples')
     signal.signal(signal.SIGALRM, timeout_handler)

@@ -103,12 +103,64 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(len(first), 1)
 
 
+class InferenceLifecycleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        kaggle_only()
+
+    def test_failed_retry_exposes_original_failure_without_writes_or_model_load(self):
+        from unittest.mock import patch
+        import inference
+        from eval_common import write
+        with tempfile.TemporaryDirectory() as temporary:
+            run = Path(temporary)
+            write(run / 'inference-started.json', dict(samples=28))
+            write(run / 'inference-failure.json', dict(error_type='RuntimeError', reason='original source mismatch'))
+            original = {p.name: p.read_bytes() for p in run.iterdir()}
+            with patch.object(sys, 'argv', ['inference.py', str(run), '/unused/icefall', '/unused/assets']), \
+                 patch.object(inference, 'load', side_effect=AssertionError('must not load')), \
+                 patch.object(inference, 'selection', side_effect=AssertionError('must not validate a new attempt')):
+                for _ in range(2):
+                    with self.assertRaisesRegex(SystemExit, 'original source mismatch'):
+                        inference.main()
+            self.assertEqual({p.name: p.read_bytes() for p in run.iterdir()}, original)
+
+    def test_active_start_is_not_retried_and_completed_result_is_reused(self):
+        from unittest.mock import patch
+        import inference
+        from eval_common import write
+        with tempfile.TemporaryDirectory() as temporary:
+            run = Path(temporary)
+            write(run / 'inference-started.json', dict(samples=28))
+            with self.assertRaisesRegex(SystemExit, 'may still be running'):
+                inference.require_fresh_inference(run)
+            write(run / 'inference-completed.json', dict(success=28, failed=0))
+            original = {p.name: p.read_bytes() for p in run.iterdir()}
+            with patch.object(sys, 'argv', ['inference.py', str(run), '/unused/icefall', '/unused/assets']), \
+                 patch.object(inference, 'load', side_effect=AssertionError('must not load')), \
+                 patch.object(inference, 'selection', side_effect=AssertionError('must not validate a new attempt')):
+                inference.main()
+            self.assertEqual({p.name: p.read_bytes() for p in run.iterdir()}, original)
+
+    def test_immutable_write_collision_leaves_no_new_partial(self):
+        from eval_common import write
+        with tempfile.TemporaryDirectory() as temporary:
+            run = Path(temporary)
+            path = run / 'artifact.json'
+            write(path, dict(original=True))
+            original = path.read_bytes()
+            with self.assertRaises(FileExistsError):
+                write(path, dict(original=False))
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(run.iterdir()), [path])
+
+
 class SourceAuditTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         kaggle_only()
 
-    def fixture(self, temporary):
+    def fixture(self, temporary, links=False):
         import hashlib
         import subprocess
         from source_audit import SAMPLER
@@ -118,6 +170,11 @@ class SourceAuditTests(unittest.TestCase):
         sampler.write_text('original_sampler = True\n')
         model = root / 'model.py'
         model.write_text('original_model = True\n')
+        if links:
+            (root / 'alias.py').symlink_to('model.py')
+            (root / 'shared').mkdir()
+            (root / 'shared/helper.py').write_text('shared_helper = True\n')
+            (root / 'shared_alias').symlink_to('shared', target_is_directory=True)
         def git(*args):
             return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
         git('init', '-q')
@@ -130,6 +187,45 @@ class SourceAuditTests(unittest.TestCase):
         sampler.write_text('patched_sampler = True\n')
         base = dict(patched_source_sha256={'asr_datamodule.py': digest(sampler)})
         return root, pins, base
+
+    def test_permission_normalization_preserves_content_contract(self):
+        from source_audit import collect
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pins, base = self.fixture(temporary)
+            (root / 'model.py').chmod(0o755)
+            report = collect(root, pins, base)
+            self.assertEqual(report['status'], 'passed')
+            self.assertEqual(report['source_hash_mismatches'], [])
+            (root / 'model.py').write_text('different_model = True\n')
+            self.assertEqual(collect(root, pins, base)['status'], 'blocked')
+
+    def test_materialized_file_and_directory_links_require_exact_effective_bytes(self):
+        from source_audit import collect
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pins, base = self.fixture(temporary, links=True)
+            (root / 'alias.py').unlink()
+            (root / 'alias.py').write_bytes((root / 'model.py').read_bytes())
+            (root / 'shared_alias').unlink()
+            (root / 'shared_alias').mkdir()
+            (root / 'shared_alias/helper.py').write_bytes((root / 'shared/helper.py').read_bytes())
+            report = collect(root, pins, base)
+            self.assertEqual(report['status'], 'passed')
+            self.assertTrue(any(r['category'] == 'materialized_symlink_content_verified'
+                                for r in report['content_verified_tracked_paths']))
+            # This source is not in the small recipe-hash allowlist; HEAD blob
+            # validation must still detect a modification inside the copy.
+            (root / 'shared_alias/helper.py').write_text('changed = True\n')
+            self.assertEqual(collect(root, pins, base)['status'], 'blocked')
+
+    def test_extra_code_inside_materialized_directory_is_rejected(self):
+        from source_audit import collect
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pins, base = self.fixture(temporary, links=True)
+            (root / 'shared_alias').unlink()
+            (root / 'shared_alias').mkdir()
+            (root / 'shared_alias/helper.py').write_bytes((root / 'shared/helper.py').read_bytes())
+            (root / 'shared_alias/extra.py').write_text('unexpected = True\n')
+            self.assertEqual(collect(root, pins, base)['status'], 'blocked')
 
     def test_untracked_report_is_recorded_without_relaxing_tracked_source(self):
         from source_audit import collect
