@@ -279,9 +279,17 @@ PYCODE
 
 ## سلول ۴ — انتخاب تازه از فایل‌های کامل موجود در cache، بدون شبکه
 
+اصلاح v5 پس از اجرای h: تقاطع با pool قدیمی ۴۲۰ردیفی زودتر از موعد انجام می‌شد و
+فقط ۲۴ کلیپ از ۳ گوینده می‌داد. اکنون ابتدا همهٔ فایل‌های کامل cache فهرست و با کل
+train.tsv محدود و معتبر تطبیق داده می‌شوند، سپس نمونه‌گیری گوینده/کلیپ با همان seed
+و سقف‌ها انجام می‌شود. هیچ دانلود تازه‌ای نداریم؛ کافی‌بودن cache هنوز اثبات نشده است.
+پس از commit/push توسط کاربر، سلول‌های ۱، ۲، ۳ و ۴ را با SHA دقیق تازه و Run ID
+استفاده‌نشده (مثلاً `pilot2-20261202-a`) اجرا کنید. ابتدا سلول ۷ اجرای h را حفظ کند.
+اگر باز کمتر از شش گویندهٔ مستقل باقی ماند، محدودیت واقعی cache است؛ gate باز می‌ماند.
+
 اصلاح v4 پس از توقف `pilot2-20261201-d`: سقف تجمعی ۲۵۶MiB پر شده است؛ اینجا
 درخواست API/storage تازه، افزایش سقف یا پاک‌کردن ledger نداریم. ابتدا همهٔ اعضای کامل
-موجود در cache که در pool metadata قرار دارند، فقط با خواندن بایت و hash فهرست می‌شوند.
+موجود در cache فقط با خواندن بایت و hash فهرست و سپس با کل metadata منبع تطبیق داده می‌شوند.
 سپس در **Run ID تازه** انتخاب و split فریز و فقط فایل‌های منتخب از cache کپی می‌شوند.
 هیچ صوتی قبل از split decode/شنیده/برای مدل مصرف نمی‌شود. انتخاب قبلی ۱۲۸تایی و هفت
 فایل آن دست‌نخورده می‌مانند؛ این کار کم‌کردن test قبلی به هفت فایل نیست.
@@ -289,6 +297,15 @@ PYCODE
 این انتخاب به موجودبودن فایل در prefix وابسته است و نمونهٔ یکنواخت corpus نیست. حداقل
 دو گوینده در هر split و حذف برخوردهای mini از held-out حفظ می‌شوند؛ اگر cache کافی
 نباشد، توقف می‌شود. در این سلول Secret لازم نیست. نسخهٔ جدید هنوز روی Kaggle اجرا نشده است.
+
+اگر notebook هنوز `acquire.py` را صدا می‌زند و پیام
+`Network acquisition is disabled in this profile` می‌دهد، کد سلول قدیمی است؛ روشن‌بودن
+Internet یا تغییر Secret این توقف را برطرف نمی‌کند. **کل محتوای سلول ۴ را با بلوک زیر
+جایگزین کنید**؛ به‌روزرسانی checkout به‌تنهایی سلول ذخیره‌شدهٔ notebook را تغییر نمی‌دهد.
+این guard پیش از ساخت `private/acquisition/` متوقف می‌شود؛ اگر تنها شکست run همین
+پیام بوده و این پوشه وجود ندارد، می‌توانید سلول اصلاح‌شده را در همان run با همان SHA
+اجرا کنید. اگر پوشه وجود دارد یا SHA/config را تغییر داده‌اید، شواهد را با سلول ۷ حفظ
+و run تازه بسازید. cache و ledger قبلی باید باقی بمانند.
 
 ```python
 from pathlib import Path
@@ -300,6 +317,8 @@ pilot = Path('/kaggle/working/surt-pilot-2')
 run = Path((pilot / 'active-run.txt').read_text().strip())
 if run.parent != pilot / 'runs' or not (run / 'logs').is_dir():
     raise RuntimeError('ابتدا سلول ۱ را با SHA تازه و Run ID تازه اجرا کنید')
+if (run / 'private/acquisition').exists():
+    raise RuntimeError('این run قبلاً دریافت/بررسی cache را شروع کرده؛ سلول ۷ را اجرا و run تازه بسازید؛ cache را حفظ کنید')
 EXTRA_LEDGERS = ''
 command = [sys.executable,
     '/kaggle/working/English-Streaming-ASR/scripts/surt_pilot/cache_subset.py', str(run)]
@@ -311,7 +330,7 @@ with log_path.open('x') as log:
     completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
 print('\n'.join(log_path.read_text().splitlines()[-8:]))
 if completed.returncode:
-    raise RuntimeError(f'دریافت محدود کامل نشد؛ exit={completed.returncode}؛ run و cache را حفظ و سلول ۷ را اجرا کنید')
+    raise RuntimeError(f'انتخاب از cache کامل نشد؛ exit={completed.returncode}؛ run و cache را حفظ و سلول ۷ را اجرا کنید')
 ```
 
 فیلتر availability پیش از plan، در `available-metadata.jsonl` ثبت می‌شود. فایل ناقص در

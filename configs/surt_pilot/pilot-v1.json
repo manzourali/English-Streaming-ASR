@@ -93,10 +93,10 @@
     "metadata_source_rows": 40000,
     "cache_only_recovery": true
   },
-  "profile_revision": "bounded-random-pilot-v4-cache-only",
+  "profile_revision": "bounded-random-pilot-v5-cache-join-before-sampling",
   "selection_policy": {
     "name": "bounded-train-tsv-speaker-sampling-v3",
-    "scope": "NEW seeded split from complete source members physically available in unchanged verified cached prefix, intersected with bounded train.tsv speaker pool; availability-biased, not uniform corpus sampling",
+    "scope": "NEW seeded split after joining all complete cached source members to full bounded train.tsv BEFORE seeded speaker/clip sampling; availability-biased, not uniform corpus sampling",
     "prior_exposure": "known mini speakers/sources forced to train; never validation/test",
     "metadata_only_cv27_inspection": "recorded as provenance, not model/training/test-quality exposure"
   },

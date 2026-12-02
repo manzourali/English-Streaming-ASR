@@ -149,6 +149,28 @@ class AcquisitionTests(unittest.TestCase):
             self.assertTrue(any(r['source_tsv_row'] >= 5000 for r in result))
             self.assertLessEqual(sum(r['client_id'] == 's0' for r in result), config['limits']['clips_per_speaker'])
 
+    def test_cache_availability_precedes_speaker_sampling_without_changing_source_hash(self):
+        config = read(CONFIG)
+        config['limits']['speakers'] = 1
+        payload = ('client_id\tpath\tsentence\tlocale\n' + ''.join(
+            f's{i}\tc{i}.mp3\tسلام\tfa\n' for i in range(8))).encode()
+        with tempfile.TemporaryDirectory() as temp:
+            original, _, _ = metadata_snapshot(io.BytesIO(payload), config,
+                Path(temp) / 'original.jsonl', expected_size=len(payload))
+            excluded = original[0]['path']
+            eligible = {f'c{i}.mp3' for i in range(8)} - {excluded}
+            joined = Path(temp) / 'joined'
+            joined.mkdir()
+            stats = {}
+            result, _, _ = metadata_snapshot(io.BytesIO(payload), config,
+                joined / 'metadata.jsonl', diagnostics=stats, expected_size=len(payload),
+                eligible_paths=eligible)
+            self.assertEqual(len(result), 1)
+            self.assertIn(result[0]['path'], eligible)
+            self.assertEqual(stats['metadata_source_rows_scanned'], 8)
+            self.assertEqual(stats['metadata_source_speakers_seen'], 8)
+            self.assertEqual(stats['metadata_source_sha256'], hashlib.sha256(payload).hexdigest())
+
     def test_literal_and_unmatched_quotes_do_not_consume_tsv_columns(self):
         config = read(CONFIG)
         references = ['"سلام به دنیا', 'او گفت "سلام"']

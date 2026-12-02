@@ -6,6 +6,7 @@ import argparse
 import fcntl
 import gzip
 import hashlib
+import json
 from pathlib import Path, PurePosixPath
 import platform
 import signal
@@ -67,10 +68,11 @@ def main():
         readers.append(value)
         return value
     report = dict(gate_2='OPEN', mode='cache-only-availability-before-split',
-                  scope='available complete members of existing cached prefix intersected with seeded metadata pool; availability-biased, not uniform corpus sampling',
+                  scope='complete cached members joined to full bounded train.tsv BEFORE seeded metadata sampling; availability-biased, not uniform corpus sampling',
                   prior_transfer_history_complete=False, audio_decoded=False, training=False,
                   augmentation=False, selected_audio_complete=False, full_archive_checksum_verified=False)
     acquired, available, pool = [], {}, None
+    inventory_bytes = 0
     root = config['source']['release'] + '/fa'
     try:
         discovery = reader()
@@ -88,7 +90,7 @@ def main():
                     discovery.phase = 'audio'
                     continue
                 name = PurePosixPath(member.name).name
-                if pool is None or member.name != root + '/clips/' + name or name not in pool:
+                if pool is None or member.name != root + '/clips/' + name or not name.endswith('.mp3'):
                     continue
                 if not 0 < member.size <= config['limits']['per_clip_bytes']:
                     continue
@@ -104,16 +106,41 @@ def main():
                         digest.update(block)
                         remaining -= len(block)
                 # A member is eligible ONLY after its entire body was verified.
-                available[name] = dict(pool[name], bytes=member.size, original_sha256=digest.hexdigest())
+                record = dict(path=name, bytes=member.size, original_sha256=digest.hexdigest())
+                inventory_bytes += len(json.dumps(record).encode()) + 1
+                if inventory_bytes > config['limits']['metadata_bytes']:
+                    raise AcquisitionStop('Cached member inventory exceeds bounded metadata budget')
+                available[name] = record
         except CacheBoundary:
             report['cache_prefix_end'] = discovery.position
         if pool is None:
             raise AcquisitionStop('Complete bounded source metadata is absent from cache')
-        snapshot = [available[name] for name in sorted(available)]
+        source_hash = report['metadata_source_sha256']
+        jsonl(destination / 'cached-member-inventory.jsonl', [available[name] for name in sorted(available)])
+        # Replay the same cached TSV, joining ALL complete cached clip names
+        # before bottom-hash speaker/clip sampling. No additional network bytes.
+        joined = destination / 'available-source'
+        joined.mkdir()
+        metadata_reader = reader()
+        snapshot = None
+        for archive, member in members(metadata_reader, config):
+            if member.isfile() and member.name == root + '/train.tsv':
+                with archive.extractfile(member) as stream:
+                    snapshot, _, _ = metadata_snapshot(stream, config,
+                        joined / 'source-pool.jsonl', diagnostics=report,
+                        expected_size=member.size, eligible_paths=available)
+                break
+        if snapshot is None:
+            raise AcquisitionStop('Complete source metadata could not be replayed')
+        if report['metadata_source_sha256'] != source_hash:
+            raise AcquisitionStop('Source metadata changed during cache replay')
+        snapshot = [dict(row, bytes=available[row['path']]['bytes'],
+                         original_sha256=available[row['path']]['original_sha256']) for row in snapshot]
         jsonl(destination / 'available-metadata.jsonl', snapshot)
         report.update(metadata_rows=len(snapshot), metadata_speakers=len({r['client_id'] for r in snapshot}),
-                      complete_available_clips=len(snapshot), source_pool_rows=len(pool))
-        print(f'Cache: {len(pool)} کاندیدای metadata؛ {len(snapshot)} کلیپ کامل و {report["metadata_speakers"]} گوینده در دسترس؛ پیش از decode، انتخاب و split تازه فریز می‌شود.', flush=True)
+                      complete_available_clips=len(available), source_pool_rows=len(pool),
+                      availability_before_metadata_sampling=True)
+        print(f'Cache: {len(available)} فایل کامل بررسی شد؛ پس از تطبیق با کل train.tsv و نمونه‌گیری ثابت، {len(snapshot)} کلیپ و {report["metadata_speakers"]} گوینده؛ اکنون split پیش از decode بررسی/فریز می‌شود.', flush=True)
         metadata = destination / 'available-metadata.jsonl'
         receipt = dict(dataset_id=config['source']['dataset_id'], release=config['source']['release'], locale='fa',
             terms_accepted_at=None, access_verified_at=utc(), access_basis='official_api_and_verified_range_cache',

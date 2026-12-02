@@ -203,7 +203,7 @@ class ScanLimit:
         return data
 
 
-def metadata_snapshot(fileobj, config, destination, diagnostics=None, expected_size=None):
+def metadata_snapshot(fileobj, config, destination, diagnostics=None, expected_size=None, eligible_paths=None):
     """Scan bounded source metadata completely; sample speakers, not a row prefix.
 
     This happens before split freeze, audio decoding and tokenizer fitting. The
@@ -272,6 +272,10 @@ def metadata_snapshot(fileobj, config, destination, diagnostics=None, expected_s
         source_rows += 1
         stats.update(metadata_source_rows_scanned=source_rows,
                      metadata_source_speakers_seen=len(all_speakers))
+        # Cache recovery must filter availability BEFORE sampling speakers/clips.
+        # Still validate/hash/count the complete source TSV above.
+        if eligible_paths is not None and name not in eligible_paths:
+            continue
         rank = (hashed(seed + ':metadata-speaker:' + speaker), speaker)
         if speaker not in pools:
             if len(pools) >= speaker_cap:
@@ -289,10 +293,12 @@ def metadata_snapshot(fileobj, config, destination, diagnostics=None, expected_s
     if expected_size is not None and consumed != expected_size:
         raise AcquisitionStop('Source train.tsv byte count differs from tar member size')
     stats.update(metadata_source_complete=True, metadata_source_sha256=digest.hexdigest())
+    if eligible_paths is not None:
+        stats['metadata_sampling'] = 'complete-bounded-train-tsv-cache-availability-before-seeded-speakers-v5'
     retained = [record for speaker in sorted(pools, key=lambda s: pools[s]['rank'])
                 for record in pools[speaker]['records']]
     if not retained:
-        raise AcquisitionStop('Complete source metadata contains no usable records')
+        raise AcquisitionStop('Complete source metadata contains no usable records after eligibility filtering')
     if len(retained) > config['limits']['metadata_rows']:
         raise AcquisitionStop('Retained metadata row cap exceeded; explicit profile review required')
     result, raw = [], []
