@@ -14,8 +14,15 @@ validation/test PI-WER is 100%; useful Persian recognition is not established.
 bounded full-model state, same-context parity, reset/EOF/tail and pre-EOF tokens.
 The saved checkpoint has only one Persian update; useful Persian adaptation,
 real long-conversation quality and live delivery/endpoint latency remain unproven.
-Stage 2 local pilot-data tooling is prepared; its gate remains OPEN pending official bounded subset access, independent split/duplicate evidence and Kaggle execution. No pilot data or tokenizer has been produced yet.
+Stage 2 data/audio preparation has succeeded on Kaggle as reported for
+`pilot2-20261202-b`; supplied logs confirm a frozen 512-piece BPE trained only
+on 32 train sentences and artifact packaging. Unknown token counts are 0/288
+train, 1/216 validation and 1/432 test. **Gate 2 remains OPEN with five blockers**;
+the review bundle and exact blocker list still need inspection. These are text
+coverage results, not Persian ASR quality. Technical evidence supports project
+planning; formal stage acceptance and training-scale quality/cost remain open.
 
+- [Stage 2 result, evidence limits and project-start decision](docs/experiments/surt_pilot_2_review_2026-12-02.md)
 - [Stage 2 bounded pilot data and text runbook](docs/KAGGLE_SURT_PILOT_2_RUNBOOK_FA.md)
 - [Stage 2 source/access blockers and versioned data contract](docs/SURT_PILOT_DATA_CONTRACT_FA.md)
 - [Accepted 1C-B reproducibility runbook and session restoration](docs/KAGGLE_SURT_STREAMING_1CB_RUNBOOK_FA.md)

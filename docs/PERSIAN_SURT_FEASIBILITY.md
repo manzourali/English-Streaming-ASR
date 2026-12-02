@@ -1,9 +1,9 @@
 # Persian SURT feasibility — current evidence and open gates
 
-Updated 2026-12-01. The current research target is Persian language adaptation
+Updated 2026-12-02. The current research target is Persian language adaptation
 of SURT 2.0 for overlapping voices. The [roadmap](PERSIAN_SURT_ROADMAP_FA.md)
 and [stage prompts](prompts/PERSIAN_SURT_FOLLOWUPS.md) define the next gated work.
-Stages 1A, 1B and technical 1C are accepted. Stage 2 local implementation was authorized and prepared on 2026-11-20; its gate remains OPEN.
+Stages 1A, 1B and technical 1C are accepted. Stage 2 data/audio/tokenizer execution has now succeeded on Kaggle as reported by the user for `pilot2-20261202-b`; supplied cell 6/7 logs confirm train-only BPE and artifact packaging. Its formal gate remains OPEN with five blockers. See the [stage 2 review and project decision](experiments/surt_pilot_2_review_2026-12-02.md).
 
 ## What passed
 
@@ -73,8 +73,7 @@ useful Persian recognition nor the impossibility of successful adaptation.
 | Training-scale resource feasibility | 1C-A short-batch resource probe and 1C-B inference measured; pilot-training and larger-scale costs still need evidence |
 | Thesis quality | Controlled data simulation/adaptation and held-out ORC-WER, not tone WER |
 
-**Decision: the Persian project's feasibility phase is not complete.** A tiny
-successful Persian update is a structural gate, not proof of learned accuracy.
+**Decision: technical execution has sufficient evidence to inform engineering project planning; formal stage 2 acceptance and Persian quality/cost feasibility remain open.** Stopping initial feasibility at stage 2 is a project-planning boundary, not proof of learned accuracy. The user wants planning after stage 2 completion; do not silently treat successful cells as formal acceptance.
 The technical streaming gate is closed as accepted under its same-context B=1
 protocol; the overall Persian quality/cost feasibility decision remains open.
 
@@ -124,41 +123,35 @@ explicit validated input adaptation is needed beyond simple clip mixtures.
 Source selection, augmentation budget and test data must be controlled when
 comparing simulators. See the [roadmap sources](PERSIAN_SURT_ROADMAP_FA.md).
 
-## Next action
+## Stage 2 result and next decision
 
-The prepared stage 2 prompt in [the follow-up prompts](prompts/PERSIAN_SURT_FOLLOWUPS.md)
-limits the next work to source/access verification, bounded pilot-data selection,
-frozen speaker/source-disjoint splits, text policy and tokenizer readiness.
-**Stage 2 is now authorized only for bounded data/text preparation.** See the
-[independent Kaggle runbook](KAGGLE_SURT_PILOT_2_RUNBOOK_FA.md) and
-[source/access and data contract](SURT_PILOT_DATA_CONTRACT_FA.md). Local tooling,
-versioned schema/config/text policy, exposure inventory and Kaggle-only tests
-are written; no repository tests or pilot audio/tokenizer processing have run.
-User-provided Kaggle access/metadata probes are now reviewed as limited evidence. Full-corpus download is explicitly abandoned. A bounded Range acquisition runner
-is now prepared, based on the user's successful 16MiB metadata-prefix approach:
-16MiB prefix discovery, 8MiB/5000-row retained metadata, 256MiB persistent archive
-transport reservations including known prior traffic, then only frozen selected
-MP3s. Version v2 was executed by the user as `pilot2-20261201-b` and stopped with
-5000 metadata rows/four speakers, no saved audio and zero newly received archive
-body bytes. The pasted output is user-reported evidence, not a locally reviewed
-complete run bundle. Version v3 fixes row-prefix bias: it scans complete train.tsv
-only under 16MiB decoded/40000 source-row ceilings, hash-samples at most 60
-speakers x8 clips, and retains at most 8MiB/5000 rows. The compressed prefix and
-cumulative transport ceilings are unchanged. v3 is unexecuted. Sequential gzip may require too much transfer
-to reach selected audio; that is an explicit stop, not permission to fetch all.
-Sampling is seeded across complete bounded train.tsv metadata, not uniform over all CV27.
-Known mini model exposures can remain in train but are excluded from held-out
-speaker groups. CV27 metadata-only access inspection is retained as provenance
-and no longer mistaken for model/test-quality exposure; its missing historic
-rows do not automatically contaminate every current test candidate. The actual
-mini-to-CV27 overlap and reencoded-duplicate checks remain required evidence.
-Saved mini ledgers contain 600 source IDs, 183 speaker hashes and 9 audio hashes;
-actual CV27 overlap cannot be checked without data. Cross-release speaker
-continuity and reencoded duplicate exclusion also need independent evidence.
-No stage 3, FastMSS or training has started. Gate 2 stays OPEN.
-Do not rerun accepted stages, start full training or download a whole corpus.
-Later simple-mixture pilot adaptation and held-out evaluation must establish
-learning beyond the one-update baseline. FastMSS comparison is a separate,
-alignment-dependent research extension, not a prerequisite for the first basic
-Persian-learning decision. Training budgets and success criteria must be set
-before those experiments; no final WER target is inferred from current results.
+The user reports cell 5 success for `pilot2-20261202-b`. Locally inspected cell 6
+logs show 32 train sentences, a frozen 512-piece BPE and unknown counts of
+0/288 train, 1/216 validation (0.463%), 1/432 test (0.231%). These are token
+coverage statistics on a tiny availability-biased sample, not ASR quality.
+No test-driven tokenizer changes are authorized. New token IDs still require
+semantic checkpoint transfer inspection, regardless of equal vocabulary size.
+
+The preceding cache-only run acquired 64 selected clips/eight speakers from
+5751 complete cached members without new network bytes, according to user
+stdout. Run b's exact final audio statistics, tests and hashes still require
+its review bundle. The old zero-accepted audio summary in `outputs/temp/`
+belongs to failed run a; it must not be used as evidence for run b.
+
+Cell 6 explicitly reports OPEN with five blockers; their text is not in the
+supplied logs. Inspect `review/result.json` in the small review archive before
+assigning or closing them. Cell 7 confirms creation of review and PRIVATE
+restart archives; neither archive's contents/restoration have yet been checked
+here. Preserve the originals, cached blocks, cumulative ledger and all attempts.
+
+See the [stage 2 review](experiments/surt_pilot_2_review_2026-12-02.md) for log
+hashes, evidence limits and the decision sequence. First review the remaining
+stage 2 evidence; then finalize scope, acceptance metrics, validation-only
+selection, bounded training budget, vocabulary transfer and data supply in a
+project kickoff plan. No numeric quality or full-training cost guarantee follows
+from these data. Later adaptation/evaluation can be project work rather than
+an unbounded extension of the initial feasibility phase.
+
+No stage 3 mixtures, FastMSS or new acoustic-model training has started. Full
+corpus download remains abandoned in the current scope. Local work remains
+source/report inspection only; execution, tests and audio processing are Kaggle-only.
