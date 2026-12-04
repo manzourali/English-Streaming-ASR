@@ -190,6 +190,17 @@ word times, activity, target/measured overlap, seed, HMM configuration and hashe
 Final audio follows the accepted LibriCSS mono/16kHz/FLOAT/-23 LUFS input contract;
 one common loudness gain preserves reference amplitude relationships. Every
 production meeting is a resume unit; incomplete attempts remain as evidence.
+
+The Persian generator targets -23 LUFS and checks the FLOAT mixture and all
+references together before writing final output. If any target-normalized stream
+would reach full scale, all streams receive the same linear attenuation to bring
+the largest peak to 0.99. Existing admissible gains are unchanged. No hard
+clipping or independent speaker normalization is used; already saturated raw
+PCM is rejected. `normalization.json` records requested peaks, gain, attenuation
+and the resulting loudness estimate, which can be below -23 LUFS and is labelled
+as an estimate rather than an independent measurement. `inherit-production`
+supports a new exact-commit run after this policy-only change, retaining sealed
+prerequisites, successful calibration and completed production meetings.
 New transient raw PCM files are released after validation; `retain_raw=True`
 is available when a future caller needs them. Prior run/cache files are preserved.
 Source reuse counts distinguish four hours of mixtures from unique source speech.

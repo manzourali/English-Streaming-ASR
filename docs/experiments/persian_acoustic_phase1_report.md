@@ -292,3 +292,38 @@ calibration profiles must be regenerated for the changed simulation inputs;
 acquisition/alignment can be inherited after their preparation functions and
 artifact seals verify. This correction has static inspection only, not a
 successful Kaggle calibration result.
+
+## Successful calibration, then production peak overflow
+
+The user reported run `fa-acoustic-20261204T174956-722294` completing calibration
+and disjoint-seed validation. Production then completed 42 meetings and failed
+on `meeting-0042` with the generic `Silent or clipped output` gate. The supplied
+Kaggle read-only audio summary measured raw mixture peak 0.569885254 and raw
+speaker peaks 0.388916016 / 0.320098877, all finite and below full scale.
+The target-normalized FLOAT `input.wav` peak was 1.034026027, with one sample
+at absolute amplitude >=1 and no nonfinite values. This supports loudness-gain
+overflow, not a silent source or demonstrated irreversible raw PCM clipping.
+
+The adapter now checks target-gain peaks for mix and both references before
+writing final files, attenuating all three equally only on overflow. The largest
+overflowing stream is brought to 0.99; valid old gains are unchanged. Raw PCM
+saturation and silence still fail. The loudness target remains -23 LUFS, but
+attenuated cases explicitly record the lower estimate and shared gain reduction
+in `normalization.json` and the meeting receipt. For the reported mixture,
+attenuation would be about 0.38dB if no reference imposes a stricter limit.
+This estimate is not a new experimental result.
+
+`inherit-production` permits only this audio overflow-policy config change,
+checks unchanged preparation helpers and simulator scheduling AST against the
+sealed parent Git source, verifies the successful calibration and every complete
+meeting's seed/profile/plan and hashes, and copies completed meetings unchanged
+into a new exact-commit run. New audit/review/approval bind the child hash.
+The failed attempt stays in the parent. A new deterministic attempt resumes at
+index 42; neither acquisition/alignment nor the accepted calibration/old decode
+needs to repeat. Source paths in inherited receipts can still reference the
+preserved parent. User-facing instructions are in the updated Kaggle notebook.
+
+Gain-policy and production-prefix integrity regression tests were written, not
+run. Only static syntax/source/config/notebook/Bash/diff inspection was performed.
+Successful execution of this recovery, final four-hour generation and full
+inference are still pending Kaggle evidence.

@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .contracts import overlap_metrics, validate_words
+from .amplitude import overflow_attenuation
 
 FASTMSS_REVISION = "43cdb64fe9ffd2b1b844009ab8ad7eaf7cd1fd80"
 
@@ -79,7 +80,8 @@ def source_cutset(records, speech_padding_seconds=None):
 
 def simulate(cuts, source_records, destination, *, seed, duration, target_overlap,
              boost_overlap_factor, speakers=2, reverberate=False, rirs=None,
-             add_noise=False, noise_files=None, hmm_params=None, retain_raw=False):
+             add_noise=False, noise_files=None, hmm_params=None, retain_raw=False,
+             overflow_peak_target=0.99):
     """One exclusive meeting directory; reusable for N-speaker future datasets.
 
     Noise/RIR assets are supplied by the caller, never downloaded here. Pilot
@@ -146,6 +148,8 @@ def simulate(cuts, source_records, destination, *, seed, duration, target_overla
     wave, sr = sf.read(recording.sources[0].source, dtype="float32")
     if sr != 16000 or wave.ndim != 1 or not np.isfinite(wave).all():
         raise ValueError("Unexpected FastMSS audio")
+    if np.any(np.abs(wave) >= 1 - 1 / 32768):
+        raise ValueError("FastMSS PCM16 mixture is clipped before final normalization")
     # Same loudness transform as accepted LibriCSS. A common scalar gain keeps
     # reference signals synchronized and on the same amplitude scale.
     normalized = normalize_loudness(wave[None, :], target=-23.0, sampling_rate=sr)[0]
@@ -155,27 +159,53 @@ def simulate(cuts, source_records, destination, *, seed, duration, target_overla
     gain = float(np.dot(wave.astype("float64"), normalized.astype("float64")) / denominator)
     if not np.allclose(wave * gain, normalized, rtol=2e-5, atol=1e-7):
         raise ValueError("Loudness normalization is not a shared linear gain")
-    # Accepted English path persists float WAV; keep exact model input readable.
-    mix_path = destination / "input.wav"
-    sf.write(mix_path, normalized, sr, subtype="FLOAT")
-    audio_info = validate_audio(mix_path)
-    total = audio_info["duration"]
-    source_lookup = {r["source_id"]: r for r in source_records}
-    source_cuts = {c.id: c for c in cuts}
-    source_views = {c.id: dict(start=c.start, duration=c.duration) for c in cuts}
-    activity, spans, references, source_usage, fragment_usage = defaultdict(list), [], {}, Counter(), Counter()
     actual_speakers = sorted({s.speaker for s in supervisions})
     if len(actual_speakers) != speakers:
         raise ValueError("Simulator did not use exactly the requested speakers")
-    for index, speaker in enumerate(actual_speakers):
+    raw_references = {}
+    for speaker in actual_speakers:
         ref_wave, ref_sr = sf.read(raw / f"{recording.id}-spk-{speaker}.wav", dtype="float32")
         if ref_sr != sr or ref_wave.shape != wave.shape:
             raise ValueError("Reference/mixture audio length differs")
         if not np.isfinite(ref_wave).all() or np.any(np.abs(ref_wave) >= 1 - 1 / 32768):
             raise ValueError("FastMSS PCM16 reference is nonfinite or clipped before final normalization")
+        raw_references[speaker] = ref_wave
+    requested_peaks = {"input.wav": float(np.abs(normalized).max())}
+    requested_peaks.update({f"speaker_{i + 1}.wav": float(np.abs(raw_references[s] * gain).max())
+                            for i, s in enumerate(actual_speakers)})
+    attenuation = overflow_attenuation(requested_peaks, overflow_peak_target)
+    normalization = dict(policy="target -23 LUFS; attenuate all streams together only on full-scale overflow",
+                         requested_peaks=requested_peaks, requested_gain=gain,
+                         overflow_peak_target=overflow_peak_target, attenuation=attenuation,
+                         attenuation_db=20 * math.log10(attenuation),
+                         target_lufs=-23.0, estimated_lufs=-23.0 + 20 * math.log10(attenuation),
+                         lufs_definition="loudness target plus applied attenuation; not independently metered",
+                         raw_mixture_peak=float(np.abs(wave).max()),
+                         raw_reference_peaks={s: float(np.abs(x).max()) for s, x in raw_references.items()})
+    with (destination / "normalization.json").open("x") as stream:
+        json.dump(normalization, stream, indent=2, allow_nan=False)
+    normalized = normalized * attenuation
+    gain *= attenuation
+    # Accepted English path persists float WAV; keep exact model input readable.
+    mix_path = destination / "input.wav"
+    sf.write(mix_path, normalized, sr, subtype="FLOAT")
+    try:
+        audio_info = validate_audio(mix_path)
+    except ValueError as error:
+        raise ValueError(f"input.wav: {error}; inspect normalization.json") from None
+    total = audio_info["duration"]
+    source_lookup = {r["source_id"]: r for r in source_records}
+    source_cuts = {c.id: c for c in cuts}
+    source_views = {c.id: dict(start=c.start, duration=c.duration) for c in cuts}
+    activity, spans, references, source_usage, fragment_usage = defaultdict(list), [], {}, Counter(), Counter()
+    for index, speaker in enumerate(actual_speakers):
+        ref_wave = raw_references[speaker]
         reference = destination / f"speaker_{index + 1}.wav"
         sf.write(reference, ref_wave * gain, sr, subtype="FLOAT")
-        references[speaker] = dict(path=str(reference), **validate_audio(reference))
+        try:
+            references[speaker] = dict(path=str(reference), **validate_audio(reference))
+        except ValueError as error:
+            raise ValueError(f"{reference.name}: {error}; inspect normalization.json") from None
     transcripts = defaultdict(list)
     for supervision in sorted(supervisions, key=lambda s: (s.start, s.id)):
         source_cut_id = supervision.custom["original_cut_id"]
@@ -227,7 +257,8 @@ def simulate(cuts, source_records, destination, *, seed, duration, target_overla
                                         minimum_view_seconds=min(c.duration for c in cs),
                                         maximum_view_seconds=max(c.duration for c in cs)) for s, cs in by_speaker.items()},
                    source_sampling="uniform source views per selected speaker; segmented mode is not uniform original-clip sampling",
-                   common_loudness_gain=gain, loudness_lufs=-23.0,
+                   common_loudness_gain=gain, loudness_lufs=normalization["estimated_lufs"],
+                   loudness_target_lufs=-23.0, normalization=normalization,
                    timestamp_quantization="source placements snapped to actual floor(offset*16000) samples; word times shifted by identical amount",
                    source_reuse_allowed=True, source_duration_is_not_mixture_duration=True,
                    amplitude_note="FastMSS raw outputs are PCM16; final mix/references use common gain and FLOAT WAV",

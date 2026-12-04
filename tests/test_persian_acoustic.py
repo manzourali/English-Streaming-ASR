@@ -10,8 +10,65 @@ import pytest
 
 from streaming_asr.simulation.contracts import normalize_for_alignment, overlap_metrics, validate_words
 from streaming_asr.simulation.segments import word_segment_plan
+from streaming_asr.simulation.amplitude import overflow_attenuation
 
 pytestmark = pytest.mark.skipif(not Path("/kaggle/working").is_dir(), reason="Project execution policy: Kaggle only")
+
+
+def test_common_overflow_attenuation_preserves_admissible_gain_and_all_ratios():
+    assert overflow_attenuation({"mix": .999, "reference": .8}) == 1
+    peaks = {"mix": 1.034026027, "reference1": .7, "reference2": .6}
+    attenuation = overflow_attenuation(peaks)
+    assert peaks["mix"] * attenuation == pytest.approx(.99)
+    assert all(0 < p * attenuation < 1 for p in peaks.values())
+    assert peaks["reference1"] * attenuation / (peaks["reference2"] * attenuation) == pytest.approx(.7 / .6)
+    # A reference, not the mixture, can be the limiting stream.
+    assert overflow_attenuation({"mix": .8, "reference": 1.2}) == pytest.approx(.99 / 1.2)
+
+
+@pytest.mark.parametrize("peak", [0, -1, float("nan"), float("inf")])
+def test_gain_policy_never_masks_silence_or_nonfinite_output(peak):
+    with pytest.raises(ValueError, match="Silent/nonfinite"):
+        overflow_attenuation({"mix": peak})
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_production_recovery_preserves_only_sealed_completed_prefix(tmp_path, monkeypatch, tamper):
+    scripts = Path(__file__).resolve().parents[1] / "scripts/persian_acoustic"
+    modules = {}
+    for name in ("common", "generate", "inherit"):
+        spec = importlib.util.spec_from_file_location(f"pa_prod_{name}", scripts / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setitem(sys.modules, name, module)
+        modules[name] = module
+    common, generate, recovery = (modules[n] for n in ("common", "generate", "inherit"))
+    cfg = dict(seed=7, meeting_seconds=60, full_mixture_seconds=120, overlap_targets=[.1, .4])
+    plan = generate.production_plan(cfg)
+    root = tmp_path / "production"
+    first = root / "meeting-0000/attempt-1"
+    first.mkdir(parents=True)
+    common.write(root / "plan.json", plan)
+    audio = first / "input.wav"
+    audio.write_bytes(b"integrity-fixture-not-audio")
+    profile = dict(boost=5, hmm_params=dict(beta_ir=1.5))
+    calibration = dict(targets={str(t): profile for t in cfg["overlap_targets"]})
+    common.write(first / "meeting.json", dict(seed=10007, target_overlap=plan["targets"][0],
+                 config=dict(duration=60, boost_overlap_factor=5, hmm_params=profile["hmm_params"]),
+                 actual_overlap=dict(mixture_seconds=60), files=common.seal(first, [audio])))
+    incomplete = root / "meeting-0001/attempt-2"
+    incomplete.mkdir(parents=True)
+    (incomplete / "input.wav").write_bytes(b"failed-attempt-must-stay-out")
+    if tamper:
+        audio.write_bytes(b"changed")
+        with pytest.raises(RuntimeError, match="Sealed artifact changed"):
+            recovery.completed_production_files(tmp_path, cfg, calibration)
+    else:
+        paths, receipt = recovery.completed_production_files(tmp_path, cfg, calibration)
+        assert len(receipt["completed"]) == 1
+        assert set(paths) == {"production/meeting-0000/attempt-1/input.wav",
+                              "production/meeting-0000/attempt-1/meeting.json"}
+        assert (incomplete / "input.wav").read_bytes() == b"failed-attempt-must-stay-out"
 
 
 def test_word_segments_preserve_order_all_words_and_internal_pauses():
@@ -74,6 +131,14 @@ def test_calibration_recovery_only_allows_append_and_preserves_input_configs(mon
     changed["calibration"]["max_target_error"] = .2
     with pytest.raises(ValueError, match="only changing word segmentation"):
         module.prepared_extension(parent, changed)
+    gain_child = deepcopy(parent)
+    parent["audio"] = dict(loudness_lufs=-23)
+    gain_child["audio"] = dict(loudness_lufs=-23, overflow_peak_target=.99,
+                               overflow_policy="reduce-common-gain-only-on-overflow")
+    module.production_extension(parent, gain_child)
+    gain_child["seed"] += 1
+    with pytest.raises(ValueError, match="only the common overflow"):
+        module.production_extension(parent, gain_child)
 
 
 @pytest.mark.parametrize("tamper", [False, True])

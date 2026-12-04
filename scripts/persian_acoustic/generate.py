@@ -53,7 +53,8 @@ def calibration(run):
                     meeting = simulate(cuts, rows, candidate,
                         seed=cfg["seed"] + replicate, duration=duration,
                         target_overlap=0.0, boost_overlap_factor=profile["boost"],
-                        hmm_params=profile["hmm_params"], speakers=2)
+                        hmm_params=profile["hmm_params"], speakers=2,
+                        overflow_peak_target=cfg.get("audio", {}).get("overflow_peak_target", 0.99))
                 values.append(meeting["actual_overlap"]["overlap_timeline_ratio"])
                 overlap_seconds += meeting["actual_overlap"]["overlap_seconds"]
                 mixture_seconds += meeting["actual_overlap"]["mixture_seconds"]
@@ -73,7 +74,8 @@ def calibration(run):
             meeting = simulate(cuts, rows, folder / f"validation-{index}",
                 seed=cfg["seed"] + 1000 + index, duration=duration,
                 target_overlap=float(target), boost_overlap_factor=profile["boost"],
-                hmm_params=profile["hmm_params"], speakers=2)
+                hmm_params=profile["hmm_params"], speakers=2,
+                overflow_peak_target=cfg.get("audio", {}).get("overflow_peak_target", 0.99))
             ratio = meeting["actual_overlap"]["overlap_timeline_ratio"]
             validation[target] = dict(realized_ratio=ratio, absolute_target_error=abs(ratio - float(target)))
         report = dict(trials=trials, targets=targets, validation=validation,
@@ -114,7 +116,8 @@ def smoke(run):
             candidate = folder / f"attempt-{index + 1:02d}"
             receipt = simulate(cuts, rows, candidate, seed=cfg["seed"] + index,
                                duration=cfg["smoke_seconds"], target_overlap=0.2,
-                               boost_overlap_factor=boosts[index % len(boosts)], speakers=2)
+                               boost_overlap_factor=boosts[index % len(boosts)], speakers=2,
+                               overflow_peak_target=cfg.get("audio", {}).get("overflow_peak_target", 0.99))
             overlap = receipt["actual_overlap"]
             trial = dict(meeting=str((candidate / "meeting.json").relative_to(run)),
                          seed=receipt["seed"], boost=boosts[index % len(boosts)],
@@ -150,11 +153,22 @@ def require_approval(run, approval):
     return value
 
 
+def production_plan(cfg):
+    count = math.ceil(cfg["full_mixture_seconds"] / cfg["meeting_seconds"] / len(cfg["overlap_targets"]))
+    plan = list(cfg["overlap_targets"]) * count
+    random.Random(cfg["seed"]).shuffle(plan)
+    estimate = int(len(plan) * (cfg["meeting_seconds"] + 12) * 16000 * 12 * 1.2
+                   + (cfg["meeting_seconds"] + 12) * 16000 * 6)
+    return dict(targets=plan, estimated_bytes=estimate, planned_meetings=len(plan), seed=cfg["seed"])
+
+
 def full(run, approval):
     require_approval(run, approval)
     with stage(run, "production", resumable=True) as execute:
         if not execute:
             return
+        if (run / "production-reuse.json").exists():
+            verify_seal(run, read(run / "inheritance-completed.json")["files"])
         cfg = read(run / "config.json")
         if cfg["speakers_per_meeting"] != 2:
             raise ValueError("This pilot requires exactly TWO speakers per meeting")
@@ -165,18 +179,15 @@ def full(run, approval):
             raise ValueError("Overlap calibration failed")
         rows, cuts = sources(run)
         targets = cfg["overlap_targets"]
-        count = math.ceil(cfg["full_mixture_seconds"] / cfg["meeting_seconds"] / len(targets))
-        plan = list(targets) * count
-        random.Random(cfg["seed"]).shuffle(plan)
+        planned = production_plan(cfg)
+        plan = planned["targets"]
         # Three final FLOAT streams = 12 bytes/sample. Raw PCM16 files are
         # transient per meeting, not duplicated for the whole four hours.
-        estimate = int(len(plan) * (cfg["meeting_seconds"] + 12) * 16000 * 12 * 1.2
-                       + (cfg["meeting_seconds"] + 12) * 16000 * 6)
+        estimate = planned["estimated_bytes"]
         already_written = sum(p.stat().st_size for p in (run / "production").rglob("*") if p.is_file())
         budget(run, max(0, estimate - already_written))
         folder = run / "production"
         folder.mkdir(exist_ok=True)
-        planned = dict(targets=plan, estimated_bytes=estimate, planned_meetings=len(plan), seed=cfg["seed"])
         if (folder / "plan.json").exists():
             if read(folder / "plan.json") != planned or read(folder / "approval.json") != read(approval):
                 raise ValueError("Production resume plan/review changed")
@@ -210,8 +221,11 @@ def full(run, approval):
                 meeting = simulate(cuts, rows, attempt,
                     seed=cfg["seed"] + 10000 + index, duration=remaining,
                     target_overlap=target, boost_overlap_factor=calibration_report["targets"][str(target)]["boost"],
-                    hmm_params=calibration_report["targets"][str(target)]["hmm_params"], speakers=2)
+                    hmm_params=calibration_report["targets"][str(target)]["hmm_params"], speakers=2,
+                    overflow_peak_target=cfg["audio"].get("overflow_peak_target", 0.99))
                 meeting_path = attempt / "meeting.json"
+            print(f"Production {index + 1}/{len(plan)}: {'reused' if finished else 'generated'}; "
+                  f"target={target:.0%}; measured={meeting['actual_overlap']['overlap_timeline_ratio']:.2%}", flush=True)
             usage.update(meeting["source_usage"])
             accumulated[target] += meeting["actual_overlap"]["mixture_seconds"]
             meetings.append(dict(path=str(meeting_path.relative_to(run)),

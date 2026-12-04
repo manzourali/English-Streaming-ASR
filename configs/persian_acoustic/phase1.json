@@ -43,7 +43,7 @@
     "reverberate": false,
     "add_noise": false
   },
-  "audio": {"sample_rate": 16000, "channels": 1, "subtype": "FLOAT", "loudness_lufs": -23.0},
+  "audio": {"sample_rate": 16000, "channels": 1, "subtype": "FLOAT", "loudness_lufs": -23.0, "overflow_peak_target": 0.99, "overflow_policy": "reduce-common-gain-only-on-overflow"},
   "limits": {"min_free_bytes": 1073741824, "disk_bytes": 8589934592, "inference_seconds": 7200, "per_meeting_seconds": 180},
   "training_allowed": false,
   "full_run_requires_five_gates_and_user_review": true

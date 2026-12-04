@@ -5,6 +5,8 @@ import hashlib
 import ast
 import json
 import math
+import contextlib
+import fcntl
 import shutil
 import subprocess
 
@@ -33,7 +35,64 @@ def prepared_extension(parent_config, child_config):
         raise ValueError("Prepared recovery permits only changing word segmentation; all other config must match")
 
 
-def inherit_calibration(run, parent, approval, prepared_only=False):
+def production_extension(parent_config, child_config):
+    old, new = deepcopy(parent_config), deepcopy(child_config)
+    old_audio, new_audio = old.pop("audio"), new.pop("audio")
+    old_audio.pop("overflow_peak_target", None)
+    old_audio.pop("overflow_policy", None)
+    target = new_audio.pop("overflow_peak_target", None)
+    policy = new_audio.pop("overflow_policy", None)
+    if (old != new or old_audio != new_audio or target is None
+            or not math.isfinite(target) or not 0 < target < 1
+            or policy != "reduce-common-gain-only-on-overflow"):
+        raise ValueError("Production recovery permits only the common overflow gain policy")
+
+
+@contextlib.contextmanager
+def parent_read_lock(parent):
+    with (parent / "execution.lock").open("r") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def completed_production_files(parent, cfg, calibration):
+    from generate import production_plan
+    planned = production_plan(cfg)
+    if read(parent / "production/plan.json") != planned:
+        raise ValueError("Parent production plan differs from the deterministic current plan")
+    targets = planned["targets"]
+    accumulated = {t: 0.0 for t in cfg["overlap_targets"]}
+    per_target = cfg["full_mixture_seconds"] / len(accumulated)
+    paths, completed, gap = set(), [], False
+    for index, target in enumerate(targets):
+        base = parent / "production" / f"meeting-{index:04d}"
+        finished = sorted(base.glob("attempt-*/meeting.json"))
+        if len(finished) > 1:
+            raise ValueError("Ambiguous completed parent meeting")
+        if not finished:
+            if accumulated[target] < per_target:
+                gap = True
+            continue
+        if gap or accumulated[target] >= per_target:
+            raise ValueError("Parent meetings do not form a valid sequential production prefix")
+        meeting_path = finished[0]
+        meeting = read(meeting_path)
+        profile = calibration["targets"][str(target)]
+        remaining = min(cfg["meeting_seconds"], per_target - accumulated[target])
+        if (meeting["seed"] != cfg["seed"] + 10000 + index
+                or meeting["target_overlap"] != target or meeting["config"]["duration"] != remaining
+                or meeting["config"]["boost_overlap_factor"] != profile["boost"]
+                or meeting["config"]["hmm_params"] != profile["hmm_params"]):
+            raise ValueError("Completed parent meeting differs from its calibrated plan")
+        verify_seal(meeting_path.parent, meeting["files"])
+        paths.update(str((meeting_path.parent / name).relative_to(parent)) for name in meeting["files"])
+        paths.add(str(meeting_path.relative_to(parent)))
+        completed.append(str(meeting_path.relative_to(parent)))
+        accumulated[target] += meeting["actual_overlap"]["mixture_seconds"]
+    return paths, dict(plan=planned, completed=completed, accumulated_seconds=accumulated)
+
+
+def inherit_calibration(run, parent, approval, prepared_only=False, production_only=False):
     """Use an initialized fresh run; never mutate the failed parent run.
 
     Default mode permits only appending calibration profiles and inherits all
@@ -46,7 +105,7 @@ def inherit_calibration(run, parent, approval, prepared_only=False):
     runs = Path("/kaggle/working/persian-acoustic-phase1/runs").resolve()
     if parent == run or parent.parent != runs or run.parent != runs:
         raise ValueError("Calibration inheritance requires distinct canonical run directories")
-    with stage(run, "inheritance") as execute:
+    with parent_read_lock(parent), stage(run, "inheritance") as execute:
         if not execute:
             return
         if any((run / f"{name}-started.json").exists() or (run / f"{name}-completed.json").exists()
@@ -59,11 +118,21 @@ def inherit_calibration(run, parent, approval, prepared_only=False):
                 or value.get("five_gates_sha256") != sha256(parent / "five-gates.json")
                 or not value.get("reviewer") or not value.get("reviewed_at")):
             raise ValueError("Parent requires its exact five-gate user approval")
-        if (parent / "production-started.json").exists():
+        if production_only:
+            if (not (parent / "production-started.json").exists()
+                    or (parent / "production-completed.json").exists()
+                    or not list(parent.glob("production-failure-*.json"))):
+                raise ValueError("Production recovery requires a failed unfinished production run")
+            if read(parent / "production/approval.json") != value:
+                raise ValueError("Parent production approval differs from its reviewed approval")
+        elif (parent / "production-started.json").exists():
             raise ValueError("Recovery is only for calibration failure before production")
         verify_seal(parent, gate["files"])
         old, new = read(parent / "config.json"), read(run / "config.json")
-        if prepared_only:
+        if production_only:
+            production_extension(old, new)
+            prior_profiles, prior_cal = [], {}
+        elif prepared_only:
             prepared_extension(old, new)
             prior_profiles, prior_cal = [], {}
         else:
@@ -76,6 +145,8 @@ def inherit_calibration(run, parent, approval, prepared_only=False):
                    "scripts/persian_acoustic/inherit.py", "tests/test_persian_acoustic.py"}
         if prepared_only:
             allowed.update({"src/streaming_asr/simulation/segments.py", "src/streaming_asr/simulation/fastmss.py"})
+        if production_only:
+            allowed.update({"src/streaming_asr/simulation/amplitude.py", "src/streaming_asr/simulation/fastmss.py"})
         previous = read(parent / "implementation-lock.json")
         commit = read(parent / "audit.json")["repository"]["commit"]
         original_config = subprocess.check_output([
@@ -84,7 +155,7 @@ def inherit_calibration(run, parent, approval, prepared_only=False):
                 or json.loads(original_config) != read(parent / "config.json")):
             raise ValueError("Parent configuration differs from its sealed implementation snapshot")
         current = implementation_files()
-        if prepared_only:
+        if prepared_only or production_only:
             adapter = "src/streaming_asr/simulation/fastmss.py"
             original_adapter = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{commit}:{adapter}"])
             if hashlib.sha256(original_adapter).hexdigest() != previous[adapter]:
@@ -97,17 +168,34 @@ def inherit_calibration(run, parent, approval, prepared_only=False):
             after = prerequisite_functions((ROOT / adapter).read_text())
             if len(before) != 3 or before != after:
                 raise ValueError("Source preparation contract changed; cannot inherit alignment")
+            if production_only:
+                def layout_prefix(source):
+                    function = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "simulate")
+                    prefix = []
+                    for statement in function.body:
+                        prefix.append(ast.dump(statement, include_attributes=False))
+                        if isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Tuple):
+                            if [getattr(n, "id", None) for n in statement.targets[0].elts] == ["wave", "sr"]:
+                                return prefix
+                    raise ValueError("Cannot establish simulator layout boundary")
+                if layout_prefix(original_adapter) != layout_prefix((ROOT / adapter).read_text()):
+                    raise ValueError("Simulator scheduling changed; cannot reuse overlap calibration")
         changed = {p for p in set(previous) | set(current) if previous.get(p) != current.get(p)}
         if changed - allowed:
             raise ValueError("Prerequisite implementation changed; inheritance rejected: " + ", ".join(sorted(changed - allowed)))
         if not (parent / "calibration/report.json").is_file():
             raise ValueError("Parent calibration report missing")
         report = read(parent / "calibration/report.json")
-        if report["acceptable"] or (not prepared_only and len(report["trials"]) != len(prior_profiles)):
+        if production_only:
+            if not report["acceptable"]:
+                raise ValueError("Production recovery requires successful calibration and validation")
+        elif report["acceptable"] or (not prepared_only and len(report["trials"]) != len(prior_profiles)):
             raise ValueError("Recovery requires all original trials from failed calibration")
         paths = set()
         stages = {}
         names = ("acquisition", "alignment") if prepared_only else ("acquisition", "alignment", "simulation", "inference")
+        if production_only:
+            names += ("calibration",)
         for name in names:
             receipt = read(parent / f"{name}-completed.json")
             if receipt["status"] != "passed":
@@ -132,6 +220,10 @@ def inherit_calibration(run, parent, approval, prepared_only=False):
                 names = {str((Path(name).parent / p)) for p in meeting["files"]} | {name}
                 trial_files.update({p: sha256(parent / p) for p in names})
         paths.update(trial_files)
+        production = None
+        if production_only:
+            production_paths, production = completed_production_files(parent, new, report)
+            paths.update(production_paths)
         for name in paths:
             source = (parent / name).resolve()
             target = (run / name).resolve()
@@ -147,6 +239,8 @@ def inherit_calibration(run, parent, approval, prepared_only=False):
         write(run / "parent-approval.json", value)
         write(run / "parent-five-gates.json", gate)
         write(run / "parent-calibration-report.json", report)
+        if production is not None:
+            write(run / "parent-production.json", production)
         for name, receipt in stages.items():
             details = {k: v for k, v in receipt.items() if k not in {"status", "files"}}
             details["inherited_from"] = str(parent)
@@ -156,9 +250,20 @@ def inherit_calibration(run, parent, approval, prepared_only=False):
                      parent_approval_sha256=sha256(approval),
                      files=seal(run, [run / p for p in trial_files]),
                      note="Prerequisite receipts inherited; audit reruns; no new API/audio/model execution; old absolute source references remain in preserved parent")
-        write(run / ("prepared-reuse.json" if prepared_only else "calibration-reuse.json"), reuse)
+        reuse_name = "production-reuse.json" if production_only else "prepared-reuse.json" if prepared_only else "calibration-reuse.json"
+        if production is not None:
+            reuse["completed_meetings"] = len(production["completed"])
+            reuse["calibration_inherited"] = True
+            reuse["files"] = seal(run, [run / p for p in production_paths])
+            reuse["note"] = "Valid meetings/calibration inherited unchanged; only failed/pending meetings use common overflow attenuation; parent absolute paths remain required"
+        write(run / reuse_name, reuse)
         complete(run, "inheritance", dict(parent=str(parent), reused_profiles=len(prior_profiles),
-                 mode="prepared-only" if prepared_only else "append-calibration"),
-                 [run / p for p in paths] + [run / ("prepared-reuse.json" if prepared_only else "calibration-reuse.json"), run / "parent-approval.json",
-                  run / "parent-five-gates.json", run / "parent-calibration-report.json"])
-        print(f"Inherited {len(stages)} prerequisite gates and {len(prior_profiles)} calibration profiles; fresh audit/review required")
+                 mode="production" if production_only else "prepared-only" if prepared_only else "append-calibration"),
+                 [run / p for p in paths] + [run / reuse_name, run / "parent-approval.json",
+                  run / "parent-five-gates.json", run / "parent-calibration-report.json"] +
+                 ([run / "parent-production.json"] if production is not None else []))
+        if production is not None:
+            print(f"Inherited {len(stages)} prerequisite gates including successful calibration; fresh audit/review required")
+            print(f"Preserved {len(production['completed'])} completed production meetings; incomplete attempts remain in parent")
+        else:
+            print(f"Inherited {len(stages)} prerequisite gates and {len(prior_profiles)} calibration profiles; fresh audit/review required")
