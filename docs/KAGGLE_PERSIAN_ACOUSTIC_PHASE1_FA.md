@@ -162,6 +162,48 @@ venv جدا با `--system-site-packages` همان Torch/torchaudio پایه ر�
 adapter مستقیماً simulator را صدا می‌زند و recipe چندپردازشی را import نمی‌کند. اگر نصب نیمه‌کاره
 ماند، محیط را پاک نکنید؛ log را بررسی کنید. نسخه‌ها بدون بررسی عوض نشوند.
 
+### رفع خطای دیده‌نشدن بسته‌های پایه در alignment-env
+
+گزینهٔ `--system-site-packages` بسته‌های نصب پایهٔ Python را در دسترس می‌گذارد، نه
+بسته‌های venv دیگری که دستور از داخل آن اجرا شده است. در این پروژه Torch و numpy
+داخل venv مستقل SURT هستند. setup اکنون مسیر دقیق site-packages همان محیط را با فایل
+`surt_base_site_packages.pth` به alignment-env اضافه می‌کند؛ بسته‌های اختصاصی alignment
+اولویت خود را حفظ می‌کنند. pip check و audit نسخه‌های پایه همچنان الزامی‌اند.
+
+اگر 02-overlay پیش از audit با پیام missing dependencies شکست خورده، در همان session
+می‌توانید سلول ترمیم زیر را اجرا کنید. کد پروژه، implementation-lock، run و cache تغییر
+نمی‌کنند؛ فقط لینک محیط ساخته می‌شود و همان setup قبلی دوباره اجرا می‌شود. نصب دوبارهٔ
+Torch لازم نیست. برای استفاده از اصلاح نسخه‌بندی‌شده، commit جدید را push کنید و با
+SHA جدید attempt تازه بسازید؛ محیط‌ها و دانلودهای موجود بازاستفاده می‌شوند.
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/persian-acoustic-phase1/project/scripts/persian_acoustic/env.sh
+python - "$ALIGN_ENV" <<'PY'
+import json, pathlib, subprocess, sys, sysconfig
+base_site = pathlib.Path(sysconfig.get_path('purelib')).resolve()
+if sys.prefix == sys.base_prefix:
+    raise RuntimeError('Activate the pinned SURT venv before linking alignment dependencies')
+child_python = pathlib.Path(sys.argv[1]) / 'bin/python'
+child = json.loads(subprocess.check_output([str(child_python), '-I', '-c',
+    'import json,sys,sysconfig; print(json.dumps(dict(prefix=sys.prefix,site=sysconfig.get_path("purelib"),version=list(sys.version_info[:3]))))'], text=True))
+if child['version'] != [3, 12, 10] or pathlib.Path(child['prefix']).resolve() == pathlib.Path(sys.prefix).resolve():
+    raise RuntimeError('Expected a separate Python 3.12.10 alignment venv')
+link = pathlib.Path(child['site']) / 'surt_base_site_packages.pth'
+content = str(base_site) + '\n'
+if link.exists() and link.read_text() != content:
+    raise RuntimeError('Existing SURT site-packages link differs; preserve and inspect it')
+if not link.exists():
+    with link.open('x') as stream:
+        stream.write(content)
+print(f'Alignment dependency link verified: {link} -> {base_site}')
+PY
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 02-overlay bash "$PROJECT/scripts/persian_acoustic/setup.sh"
+```
+
+این اصلاح از نظر نحوی بررسی شده است؛ موفقیت واقعی pip check/audit باید در Kaggle دیده شود.
+
 ## ۳. دریافت محدود CV27 با Secret موجود
 
 این یک سلول **Python میزبان notebook** است، همان روش موفق قبلی؛ نه Python عددی venv.
@@ -189,17 +231,90 @@ finally:
     del secret
 print(f'acquire exit={result.returncode}; evidence={run}; log={log_path}')
 if result.returncode:
-    raise RuntimeError('Bounded CV27 stage failed; inspect blocked-status/failure files; preserve cache and ledger')
+    from pathlib import Path
+    import json
+    root = Path('/kaggle/working/persian-acoustic-phase1')
+    run = Path((root / 'active-run.txt').read_text().strip())
+    paths = sorted(run.glob('acquisition-failure-*.json'))[-1:]
+    paths += [run / 'acquisition/blocked-status.json']
+    for path in paths:
+        if not path.is_file():
+            continue
+        value = json.loads(path.read_text())
+        fields = ('error_type', 'reason', 'step', 'prefix_stop',
+                  'authenticated_access_confirmed', 'metadata_source_complete',
+                  'metadata_member_seen', 'complete_available_clips', 'network_bytes',
+                  'cached_bytes', 'charged_bytes_before', 'charged_bytes_after',
+                  'chosen_clips', 'chosen_speakers', 'required_clips', 'required_speakers',
+                  'transport_uncertain', 'limiting_budget',
+              'invocation_reservation_limit_bytes', 'cumulative_reservation_limit_bytes',
+              'effective_reservation_limit_bytes')
+        summary = {k: value[k] for k in fields if k in value}
+        api = value.get('api', {})
+        summary['api'] = {k: api[k] for k in ('http_status', 'response_kind', 'web_challenge') if k in api}
+        print(path.name)
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+    raise RuntimeError('Bounded CV27 stage failed; see safe diagnostic summary above; preserve cache and ledger')
 ```
 
 کش پیش‌فرض همان `/kaggle/working/surt-pilot-2/acquisition-cache` و ledger آن است. در session
 تازه، کش و ledger قبلی را با هم در مسیر اصلی restore کنید؛ تغییر cache_root یا حذف ledger
-راه عبور از سقف نیست. اگر کشی قبلاً وجود نداشته، دریافت تازه فقط تا ۱۶MiB در این فرمان
-و زیر سقف تجمعی قدیمی ۲۵۶MiB انجام می‌شود. آرشیو gzip ترتیبی است؛ ممکن است همین سقف
+راه عبور از سقف نیست. دریافت تازه فقط از ظرفیت باقی‌ماندهٔ همان سقف تجمعی قدیمی
+۲۵۶MiB استفاده می‌کند؛ رزروهای قبلی و ناموفق نیز از این ظرفیت کسر می‌شوند. محدودیت
+اضافی ۱۶MiB هر فرمان پس از مشاهدهٔ شکست با metadata کامل و prefix فاقد صوت کافی
+برداشته شد؛ سقف تجمعی تغییر نکرده است. بلوک‌های سالم موجود دوباره دریافت نمی‌شوند.
+هنگام اسکن، تطبیق دوره‌ایِ metadata فقط از کش انجام می‌شود و با رسیدن به ۳۲ کلیپ
+واجد شرایط از حداقل دو گوینده، دریافت زودتر متوقف می‌شود. در انتهای سقف، حداقل ۸
+کلیپ از دو گوینده همچنان الزامی است. آرشیو gzip ترتیبی است؛ ممکن است همین سقف
 برای حداقل ۸ کلیپ از دو گوینده کافی نباشد. در آن صورت توقف صحیح است، نه افزایش خودکار
 سقف یا دریافت کامل ۱۰+GB. بخش صوت فقط اعضای کامل و checksumشده را انتخاب می‌کند.
 HTTP=200 صدور لینک به‌تنهایی این gate را پاس نمی‌کند؛ صوت کامل و metadata لازم‌اند.
 پاسخ 429 حداکثر دو retry با backoff محدود دارد؛ Retry-After بزرگ‌تر از بودجه موجب توقف است.
+
+برای بازیابی شکست نسخهٔ ۱۶MiB: تغییرات را commit/push کنید؛ SHA جدید را در سلول ۱
+بگذارید و run تازه بسازید، سپس هر دو بخش سلول ۲ و سلول ۳ را اجرا کنید. run قبلی، کش
+و ledger را نگه دارید. محیط پایه، FastMSS و alignment-env موجود بازاستفاده می‌شوند.
+فقط پس از موفقیت سلول ۳ به سلول ۴ بروید؛ نیازی به اجرای مراحل قبلی پژوهش نیست.
+
+
+### تشخیص توقف دریافت بدون درخواست شبکهٔ دوباره
+
+`AcquisitionStop` نام توقف است؛ علت به‌تنهایی از این نام مشخص نمی‌شود. نسخهٔ اصلاح‌شده
+علت پاک‌سازی‌شده و مرحلهٔ توقف را در خروجی خطا و گزارش ثبت می‌کند. API ناموفق، تغییر
+هویت آرشیو، پایان سقف prefix و کمبود کلیپ/گوینده از هم تفکیک می‌شوند. سقف‌ها و ledger
+تغییر نکرده‌اند. برای run شکست‌خوردهٔ قدیمی فقط سلول Python زیر را اجرا کنید؛ هیچ
+درخواست API، دریافت داده یا اجرای دوباره انجام نمی‌دهد:
+
+```python
+from pathlib import Path
+import json
+root = Path('/kaggle/working/persian-acoustic-phase1')
+run = Path((root / 'active-run.txt').read_text().strip())
+paths = sorted(run.glob('acquisition-failure-*.json'))[-1:]
+paths += [run / 'acquisition/blocked-status.json']
+for path in paths:
+    if not path.is_file():
+        continue
+    value = json.loads(path.read_text())
+    fields = ('error_type', 'reason', 'step', 'prefix_stop',
+              'authenticated_access_confirmed', 'metadata_source_complete',
+              'metadata_member_seen', 'complete_available_clips', 'network_bytes',
+              'cached_bytes', 'charged_bytes_before', 'charged_bytes_after',
+              'chosen_clips', 'chosen_speakers', 'required_clips', 'required_speakers',
+              'transport_uncertain', 'limiting_budget',
+              'invocation_reservation_limit_bytes', 'cumulative_reservation_limit_bytes',
+              'effective_reservation_limit_bytes')
+    summary = {k: value[k] for k in fields if k in value}
+    api = value.get('api', {})
+    summary['api'] = {k: api[k] for k in ('http_status', 'response_kind', 'web_challenge') if k in api}
+    print(path.name)
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+```
+
+خروجی همین خلاصه را برای تشخیص علت اصلی بفرستید. صرف خطای پوشاننده برای نسبت‌دادن
+مشکل به token یا سقف کافی نیست. markerهای شکست و cache را حذف نکنید. اگر کد اصلاح شد،
+با SHA جدید run تازه بسازید؛ محیط و cache موجود را نگه دارید. قبل از تشخیص علت اصلی،
+صرفاً برای گرفتن پیام بهتر سلول دریافت را دوباره اجرا نکنید.
 
 ## ۴. snapshot پین‌شدهٔ aligner و هم‌ترازی واقعی
 

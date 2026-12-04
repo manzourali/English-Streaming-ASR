@@ -27,6 +27,28 @@ fi
 if [ ! -x "$ALIGN_ENV/bin/python" ]; then
   python -m venv --system-site-packages "$ALIGN_ENV"
 fi
+# A nested venv inherits the interpreter's BASE installation, not the packages
+# in the parent SURT venv. Append that exact venv's site-packages explicitly;
+# child-local alignment packages retain precedence. Repair existing envs too.
+python - "$ALIGN_ENV" <<'PY'
+import json, pathlib, subprocess, sys, sysconfig
+base_site = pathlib.Path(sysconfig.get_path('purelib')).resolve()
+if sys.prefix == sys.base_prefix:
+    raise RuntimeError('Activate the pinned SURT venv before linking alignment dependencies')
+child_python = pathlib.Path(sys.argv[1]) / 'bin/python'
+child = json.loads(subprocess.check_output([str(child_python), '-I', '-c',
+    'import json,sys,sysconfig; print(json.dumps(dict(prefix=sys.prefix,site=sysconfig.get_path("purelib"),version=list(sys.version_info[:3]))))'], text=True))
+if child['version'] != [3, 12, 10] or pathlib.Path(child['prefix']).resolve() == pathlib.Path(sys.prefix).resolve():
+    raise RuntimeError('Expected a separate Python 3.12.10 alignment venv')
+link = pathlib.Path(child['site']) / 'surt_base_site_packages.pth'
+content = str(base_site) + '\n'
+if link.exists() and link.read_text() != content:
+    raise RuntimeError('Existing SURT site-packages link differs; preserve and inspect it')
+if not link.exists():
+    with link.open('x') as stream:
+        stream.write(content)
+print(f'Alignment dependency link verified: {link} -> {base_site}')
+PY
 if ! "$ALIGN_ENV/bin/python" -c 'import transformers,tokenizers,safetensors,huggingface_hub; assert transformers.__version__=="4.44.2" and tokenizers.__version__=="0.19.1" and safetensors.__version__=="0.4.5" and huggingface_hub.__version__=="0.24.7"'; then
   "$ALIGN_ENV/bin/python" -m pip install --no-deps -r "$PROJECT/configs/persian_acoustic/requirements-alignment.txt"
 fi

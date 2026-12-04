@@ -137,9 +137,10 @@ def stage(run, name, resumable=False):
             reason = re.sub(r"(?i)bearer\s+\S+", "Bearer [omitted]", reason)
             if type(error).__name__ not in {"ValueError", "RuntimeError", "TimeoutError", "AcquisitionStop", "CacheBoundary"}:
                 reason = "Backend/storage failure; raw exception omitted to protect credentials"
-            write(run / f"{name}-failure-{time.time_ns()}.json", dict(status="failed", error_type=type(error).__name__,
+            failure = run / f"{name}-failure-{time.time_ns()}.json"
+            write(failure, dict(status="failed", error_type=type(error).__name__,
                   reason=reason[:2000]))
-            raise RuntimeError(f"{name} failed ({type(error).__name__}); evidence retained") from None
+            raise RuntimeError(f"{name} failed ({type(error).__name__}): {reason[:1600]}. Evidence: {failure}") from None
 
 
 def complete(run, name, details, paths):

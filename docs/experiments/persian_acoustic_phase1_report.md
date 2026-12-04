@@ -54,7 +54,12 @@ The new stage uses `UserSecretsClient().get_secret('Persian_ASR_SURT')` through
 the existing `MDC_API_KEY` child environment mechanism, then the existing `Probe`,
 `clean_key`, identity check, signed URL and `RangeReader` implementation.
 It preserves the old cumulative 256MiB reservation cap and cache ledger, with
-at most 16MiB new reservations in a command. No complete archive download.
+new reservations limited to the remaining cumulative allowance. The initial
+16MiB per-command cap was removed after the observed run reached it with complete
+metadata but no usable audio pool. Existing charged traffic remains counted;
+complete cached blocks are reused. Periodic cache-only metadata joins stop
+acquisition early once 32 eligible clips from at least two speakers are available.
+No complete archive download. This correction still needs a real Kaggle rerun.
 
 All complete available cached members are joined to bounded complete train.tsv
 before seeded speaker/clip selection. The smoke profile retains 8–32 clips,

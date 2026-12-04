@@ -8,7 +8,7 @@
   "smoke_seconds": 20,
   "calibration": {"boost_factors": [0.15, 0.5, 1.5, 5.0], "samples_per_factor": 2, "seconds": 20, "max_target_error": 0.08},
   "source": {"minimum_clips": 8, "maximum_clips": 32, "minimum_speakers": 2, "per_speaker": 8, "minimum_votes": 1},
-  "acquisition": {"new_bytes_per_command": 16777216, "cache_root": "/kaggle/working/surt-pilot-2/acquisition-cache", "retry_429": 2, "backoff_seconds": 2, "maximum_backoff_seconds": 30, "seconds": 900},
+  "acquisition": {"new_bytes_per_command": 268435456, "cache_root": "/kaggle/working/surt-pilot-2/acquisition-cache", "retry_429": 2, "backoff_seconds": 2, "maximum_backoff_seconds": 30, "seconds": 900},
   "alignment": {
     "model": "jonatasgrosman/wav2vec2-large-xlsr-53-persian",
     "revision": "234714078a1398a9db88194c5a40fefe6f376dc1",
