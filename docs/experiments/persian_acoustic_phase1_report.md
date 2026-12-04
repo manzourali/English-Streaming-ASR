@@ -244,3 +244,37 @@ inspection were performed locally. The changed implementation/configuration
 requires a fresh exact-commit run; existing downloads and model caches remain,
 and the old failed run/approval retain their original meaning. Do not copy the
 old approval into a different run. Four-hour data has not been generated here.
+
+## Second calibration report and bounded extension — 2026-12-04
+
+The user reported run `fa-acoustic-20261204T161903-f621b3` calibration means:
+1.52%, 3.19%, 9.89%, 17.73%, 15.59%, 16.22%, 26.56%, 27.18%, 29.36%.
+Targets 10/20/30% have nearby calibration candidates, but 40% is 10.64 percentage
+points from the best observed value, outside the unchanged 8-point tolerance.
+Coverage therefore failed before independent validation; production did not
+start. These observations do not establish an achievable upper bound or a
+monotonic relationship between boost and word overlap.
+
+Three profiles are appended: boost=100/beta=4, boost=100/beta=20, and a
+transition prior containing only overlap transitions with beta=100. No source
+view, adapter, seed, duration, target or acceptance threshold is changed. These
+extreme settings probe feasibility and are not evidence of natural conversation
+statistics. Their real output and validation remain unobserved.
+
+New `inherit-calibration` recovery supports only this append-only change in a
+fresh initialized run. It checks the parent's approved five-gate inventory,
+original config content against its pinned Git blob and sealed implementation
+hash, unchanged prerequisite implementation/configuration, each calibration
+candidate's profile/seed and sealed files. Prerequisite artifacts and old
+calibration candidates are copied with checksums and explicit parent provenance;
+audit reruns under the new commit. Old percentages are recomputed from receipts.
+The parent's paths/files must remain available, as retained manifests reference
+its original sources. No prior approval is silently transferred to a different
+five-gate hash. The current-run approval cell remains an explicit user action.
+
+Only six new calibration candidates are needed when inheriting nine profiles;
+four disjoint-seed validation candidates run only if target coverage passes.
+If the extended grid still fails, stop and inspect the preserved report rather
+than relabelling low overlap or relaxing tolerance. Recovery guards and reuse
+regression tests were written, not run; static source/notebook/Bash/JSON and
+whitespace inspection passed. Kaggle verification remains required.

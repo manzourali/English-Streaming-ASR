@@ -24,7 +24,15 @@ def calibration(run):
         cfg = read(run / "config.json")
         rows, cuts = sources(run)
         folder = run / "calibration"
-        folder.mkdir()
+        reuse_path = run / "calibration-reuse.json"
+        reuse = read(reuse_path) if reuse_path.exists() else None
+        if reuse is not None:
+            inheritance = read(run / "inheritance-completed.json")
+            verify_seal(run, inheritance["files"])
+            verify_seal(run, reuse["files"])
+            if cfg["calibration"]["profiles"][:len(reuse["profiles"])] != reuse["profiles"]:
+                raise ValueError("Reused calibration profiles changed")
+        folder.mkdir(exist_ok=reuse is not None)
         trials = []
         duration = cfg["calibration"]["seconds"]
         if duration != cfg["meeting_seconds"] or not 1 <= len(cfg["calibration"]["profiles"]) <= 12:
@@ -33,10 +41,15 @@ def calibration(run):
             values, overlap_seconds, mixture_seconds = [], 0.0, 0.0
             for replicate in range(cfg["calibration"]["samples_per_factor"]):
                 budget(run, int((duration + 24) * 16000 * 4 * 6))
-                meeting = simulate(cuts, rows, folder / f"profile-{index}-{replicate}",
-                    seed=cfg["seed"] + replicate, duration=duration,
-                    target_overlap=0.0, boost_overlap_factor=profile["boost"],
-                    hmm_params=profile["hmm_params"], speakers=2)
+                candidate = folder / f"profile-{index}-{replicate}"
+                if reuse is not None and index < len(reuse["profiles"]):
+                    meeting = read(candidate / "meeting.json")
+                    verify_seal(candidate, meeting["files"])
+                else:
+                    meeting = simulate(cuts, rows, candidate,
+                        seed=cfg["seed"] + replicate, duration=duration,
+                        target_overlap=0.0, boost_overlap_factor=profile["boost"],
+                        hmm_params=profile["hmm_params"], speakers=2)
                 values.append(meeting["actual_overlap"]["overlap_timeline_ratio"])
                 overlap_seconds += meeting["actual_overlap"]["overlap_seconds"]
                 mixture_seconds += meeting["actual_overlap"]["mixture_seconds"]
@@ -60,7 +73,7 @@ def calibration(run):
             ratio = meeting["actual_overlap"]["overlap_timeline_ratio"]
             validation[target] = dict(realized_ratio=ratio, absolute_target_error=abs(ratio - float(target)))
         report = dict(trials=trials, targets=targets, validation=validation,
-                      source_view=cfg["generation"],
+                      source_view=cfg["generation"], reused_profiles=len(reuse["profiles"]) if reuse else 0,
                       max_target_error=cfg["calibration"]["max_target_error"],
                       acceptable=coverage and len(validation) == len(targets) and
                                  all(v["absolute_target_error"] <= cfg["calibration"]["max_target_error"]

@@ -1,6 +1,7 @@
 """New contract tests. Kaggle only; fixtures are not real-data smoke evidence."""
 import importlib.util
 from contextlib import nullcontext
+from copy import deepcopy
 import json
 from pathlib import Path
 import sys
@@ -10,6 +11,85 @@ import pytest
 from streaming_asr.simulation.contracts import normalize_for_alignment, overlap_metrics, validate_words
 
 pytestmark = pytest.mark.skipif(not Path("/kaggle/working").is_dir(), reason="Project execution policy: Kaggle only")
+
+
+def test_calibration_recovery_only_allows_append_and_preserves_input_configs(monkeypatch):
+    scripts = Path(__file__).resolve().parents[1] / "scripts/persian_acoustic"
+    spec = importlib.util.spec_from_file_location("pa_inherit_common", scripts / "common.py")
+    common = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(common)
+    monkeypatch.setitem(sys.modules, "common", common)
+    spec = importlib.util.spec_from_file_location("pa_inherit", scripts / "inherit.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    parent = dict(generation=dict(speech_padding_seconds=.05), seed=7,
+                  calibration=dict(seconds=60, max_target_error=.08, profiles=[dict(boost=5)]))
+    child = deepcopy(parent)
+    child["calibration"]["profiles"].append(dict(boost=100))
+    original = deepcopy(parent)
+    profiles, settings = module.calibration_extension(parent, child)
+    assert profiles == parent["calibration"]["profiles"]
+    assert settings == dict(seconds=60, max_target_error=.08)
+    assert parent == original
+    cases = []
+    for section, key, value in [("generation", "speech_padding_seconds", 0),
+                                 ("calibration", "seconds", 20),
+                                 ("calibration", "max_target_error", .2)]:
+        changed = deepcopy(child)
+        changed[section][key] = value
+        cases.append(changed)
+    modified = deepcopy(child)
+    modified["calibration"]["profiles"][0]["boost"] = 20
+    cases.extend([modified, original])
+    for changed in cases:
+        with pytest.raises(ValueError, match="only appending"):
+            module.calibration_extension(parent, changed)
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_reused_calibration_skips_old_simulation_and_checks_seals(tmp_path, monkeypatch, tamper):
+    scripts = Path(__file__).resolve().parents[1] / "scripts/persian_acoustic"
+    spec = importlib.util.spec_from_file_location("pa_reuse_common", scripts / "common.py")
+    common = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(common)
+    monkeypatch.setitem(sys.modules, "common", common)
+    spec = importlib.util.spec_from_file_location("pa_reuse_generate", scripts / "generate.py")
+    generate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generate)
+    profiles = [dict(boost=b, hmm_params=dict(beta_ir=1)) for b in (5, 100)]
+    config = dict(seed=123, meeting_seconds=60, overlap_targets=[.1, .4], generation={},
+                  calibration=dict(seconds=60, samples_per_factor=1, profiles=profiles, max_target_error=.08))
+    common.write(tmp_path / "config.json", config)
+    folder = tmp_path / "calibration/profile-0-0"
+    folder.mkdir(parents=True)
+    old = folder / "meeting.json"
+    common.write(old, dict(actual_overlap=dict(overlap_timeline_ratio=.1, overlap_seconds=6, mixture_seconds=60), files={}))
+    common.write(tmp_path / "calibration-reuse.json",
+                 dict(profiles=profiles[:1], files=common.seal(tmp_path, [old])))
+    common.write(tmp_path / "inheritance-completed.json", dict(files=common.seal(tmp_path, [old, tmp_path / "calibration-reuse.json"])))
+    if tamper:
+        old.write_text("{}")
+    monkeypatch.setattr(generate, "stage", lambda *a: nullcontext(True))
+    monkeypatch.setattr(generate, "sources", lambda *a: ([], []))
+    monkeypatch.setattr(generate, "budget", lambda *a: None)
+    calls = []
+
+    def fake_simulate(cuts, rows, destination, **kwargs):
+        calls.append(kwargs)
+        ratio = .1 if kwargs["boost_overlap_factor"] == 5 else .4
+        return dict(actual_overlap=dict(overlap_timeline_ratio=ratio, overlap_seconds=60 * ratio, mixture_seconds=60))
+
+    monkeypatch.setattr(generate, "simulate", fake_simulate)
+    monkeypatch.setattr(generate, "complete", lambda *a: None)
+    if tamper:
+        with pytest.raises(RuntimeError, match="Sealed artifact changed"):
+            generate.calibration(tmp_path)
+        assert calls == []
+    else:
+        generate.calibration(tmp_path)
+        assert [c["seed"] for c in calls] == [123, 1123, 1124]
+        assert calls[0]["boost_overlap_factor"] == 100
+        assert common.read(tmp_path / "calibration/report.json")["reused_profiles"] == 1
 
 
 @pytest.mark.parametrize("overlaps", [[0, 0.4], [0, 0, 0, 0]])
