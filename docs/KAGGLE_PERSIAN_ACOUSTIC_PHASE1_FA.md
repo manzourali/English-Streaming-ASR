@@ -17,34 +17,95 @@
 
 ```bash
 %%bash
-set -euo pipefail
-PROJECT_COMMIT=""  # SHA کامل ۴۰حرفی push‌شده
+set -Eeuo pipefail
+PROJECT_COMMIT=""  # SHA کامل ۴۰حرفی همان commit push‌شده
 ACOUSTIC=/kaggle/working/persian-acoustic-phase1
 PROJECT="$ACOUSTIC/project"
+REMOTE=https://github.com/manzourali/English-Streaming-ASR.git
 mkdir -p "$ACOUSTIC"
 BOOT_LOG="$ACOUSTIC/bootstrap-$(date -u +%s)-$$.log"
+printf 'Bootstrap log: %s\n' "$BOOT_LOG"
 set +e
 (
-set -euo pipefail
-[[ "$PROJECT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-if [ ! -d "$PROJECT/.git" ]; then
-  test ! -e "$PROJECT"
-  git clone --filter=blob:none --no-checkout https://github.com/manzourali/English-Streaming-ASR.git "$PROJECT"
+set -Eeuo pipefail
+STEP=validate-commit
+MATERIALIZE_EMPTY_CLONE=false
+trap 'RC=$?; printf "ERROR: step=%s line=%s exit=%s; log=%s\n" "$STEP" "$LINENO" "$RC" "$BOOT_LOG" >&2; exit "$RC"' ERR
+step() { STEP="$1"; printf '\nSTEP: %s\n' "$STEP"; }
+step validate-commit
+if [[ ! "$PROJECT_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+  printf 'ERROR: Set PROJECT_COMMIT to the full 40-character lowercase pushed commit SHA.\n' >&2
+  exit 1
 fi
-test "$(git -C "$PROJECT" remote get-url origin)" = https://github.com/manzourali/English-Streaming-ASR.git
-test -z "$(git -C "$PROJECT" status --porcelain)"
+step clone-or-reuse
+if [ ! -d "$PROJECT/.git" ]; then
+  if [ -e "$PROJECT" ]; then
+    printf 'ERROR: Project path exists without a Git repository; preserved: %s\n' "$PROJECT" >&2
+    exit 1
+  fi
+  git clone --filter=blob:none --no-checkout "$REMOTE" "$PROJECT"
+fi
+step verify-remote
+test "$(git -C "$PROJECT" remote get-url origin)" = "$REMOTE"
+step inspect-working-tree
+DIRTY="$(git -C "$PROJECT" status --porcelain --untracked-files=all)"
+if [ -n "$DIRTY" ]; then
+  # --no-checkout leaves an empty index and no materialized worktree. Accept
+  # ONLY that exact shape; a real edit/deletion/untracked file still blocks.
+  if python3 - "$PROJECT" <<'PY'
+import pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+entries = list(root.iterdir())
+index = subprocess.check_output(['git', '-C', str(root), 'ls-files', '--stage', '-z'])
+unmaterialized = not index and len(entries) == 1 and entries[0].name == '.git' and entries[0].is_dir()
+raise SystemExit(0 if unmaterialized else 1)
+PY
+  then
+    MATERIALIZE_EMPTY_CLONE=true
+    printf 'Detected unmaterialized --no-checkout clone; continuing to first checkout.\n'
+  else
+    printf 'ERROR: Existing edits/files detected; checkout refused and all files preserved.\n' >&2
+    git -C "$PROJECT" status --short
+    exit 1
+  fi
+fi
+step fetch-requested-commit
 git -C "$PROJECT" fetch --no-tags origin "$PROJECT_COMMIT"
+if [ "$MATERIALIZE_EMPTY_CLONE" = true ]; then
+  step materialize-empty-clone
+  # Proven empty index and directory: create the requested tracked files.
+  # This is never applied to a populated or modified working tree.
+  git -C "$PROJECT" restore --source="$PROJECT_COMMIT" --staged --worktree -- .
+fi
+step checkout-requested-commit
 git -C "$PROJECT" checkout --no-overwrite-ignore --detach "$PROJECT_COMMIT"
-test "$(git -C "$PROJECT" rev-parse HEAD)" = "$PROJECT_COMMIT"
+ACTUAL_COMMIT="$(git -C "$PROJECT" rev-parse HEAD)"
+printf 'Expected commit: %s\nActual commit:   %s\n' "$PROJECT_COMMIT" "$ACTUAL_COMMIT"
+test "$ACTUAL_COMMIT" = "$PROJECT_COMMIT"
+test -z "$(git -C "$PROJECT" status --porcelain --untracked-files=all)"
+step initialize-experiment
 RUN="$ACOUSTIC/runs/fa-acoustic-$(date -u +%Y%m%dT%H%M%S)-$(python3 -c 'import secrets; print(secrets.token_hex(3))')"
 python3 "$PROJECT/scripts/persian_acoustic/run.py" init "$RUN"
 printf '%s\n' "$RUN" > "$ACOUSTIC/active-run.txt"
+printf 'BOOTSTRAP COMPLETED: %s\n' "$RUN"
 ) > "$BOOT_LOG" 2>&1
 STATUS=$?
 set -e
-tail -n 8 "$BOOT_LOG"
+if [ "$STATUS" -eq 0 ]; then
+  tail -n 12 "$BOOT_LOG"
+else
+  printf 'Bootstrap FAILED (exit %s). Full log: %s\n' "$STATUS" "$BOOT_LOG" >&2
+  tail -n 40 "$BOOT_LOG"
+fi
 exit "$STATUS"
 ```
+
+
+اصلاح bootstrap پس از خطای ۲۰۲۶-۱۲-۰۴: clone با `--no-checkout` پیش از نخستین checkout
+می‌تواند همهٔ فایل‌ها را با `D` نشان دهد. سلول فقط وقتی index کاملاً خالی و تنها ورودی
+پوشهٔ project خود `.git` باشد، آن را clone هنوز checkout‌نشده تشخیص می‌دهد و ادامه می‌دهد.
+وجود هر فایل دیگر یا index غیرخالی همراه تغییر، موجب توقف با حفظ فایل‌ها می‌شود.
+نیازی به حذف project، reset یا پاک‌کردن cache نیست. مرحله، خط و exit code در log ثبت می‌شود.
 
 تکرار سلول ۱ attempt تازه می‌سازد. برای ادامهٔ همان run سلول ۱ را تکرار نکنید.
 فایل‌ها و markerها را حذف نکنید. اگر source/config تغییر کرده، attempt تازه لازم است.
