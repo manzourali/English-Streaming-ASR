@@ -1,0 +1,4 @@
+# FastMSS __init__ eagerly imports its RIR simulator even for dry simulation.
+# Linux/Python 3.12 requires a native build for this inspected version.
+# Install after pybind11 is available in the simulation overlay.
+pyroomacoustics==0.8.6

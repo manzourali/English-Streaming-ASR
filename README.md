@@ -103,3 +103,93 @@ of earlier development, not current implementation instructions. Use the
 [execution matrix](docs/execution_matrix.md),
 [dependency map](docs/phase_dependency_map.md), and
 [feasibility audit](docs/PERSIAN_SURT_FEASIBILITY.md) for current boundaries.
+
+## Independent Persian acoustic Phase 1 / reusable FastMSS integration
+
+The December 4, 2026 experiment evaluates the **original English SURT Base**
+checkpoint on Persian mixtures, without training or tokenizer changes. This
+implementation has received static source/syntax inspection only. Real CV27
+acquisition, forced alignment, simulation and model inference remain unexecuted
+until the Kaggle workflow supplies evidence. Four-hour production requires the
+user's explicit review of all five successful smoke gates; it never starts
+automatically. Earlier experiments and Persian gate 2 remain unchanged.
+
+- [Repository audit and plan](docs/experiments/persian_acoustic_phase1_audit_2026-12-04.md)
+- [Implementation report and complete change inventory](docs/experiments/persian_acoustic_phase1_report.md)
+- [Independent Kaggle cells, five gates and production review](docs/KAGGLE_PERSIAN_ACOUSTIC_PHASE1_FA.md)
+
+Reusable code lives in `src/streaming_asr/simulation/`; the current experiment
+lives separately in `scripts/persian_acoustic/` and
+`configs/persian_acoustic/phase1.json`. The adapter calls the pinned
+[official FastMSS](https://github.com/popcornell/FastMSS) Python simulator with
+per-meeting Python/NumPy/Torch seeds and sorted source inputs. It avoids the
+upstream recipe's PID-dependent worker seeds. Signal/config reproducibility is
+recorded; UUID filenames are not promised to repeat byte for byte.
+
+Installation retains the accepted Torch/torchaudio/k2/kaldifeat/Lhotse stack.
+FastMSS and its configuration dependencies use a separate `--no-deps` overlay;
+the Persian alignment processor uses a separate environment inheriting that
+stack. Both environments must pass dependency checks. Optional RIR/noise assets
+are supplied explicitly; this module never downloads augmentation corpora.
+FastMSS eagerly imports `pyroomacoustics` even for dry mixtures; the pinned
+0.8.6 native extension and pybind11 build dependency are installed in the overlay.
+Its Linux/Python 3.12 build must succeed before the audit gate passes.
+
+Input records require a unique `source_id`, `speaker`, finite mono 16kHz WAV
+`audio`, its `audio_sha256`, and an `alignment` containing original/normalized
+text, original word spans, and every word's start/end/confidence. `source_cutset()`
+validates them and constructs Lhotse CutSets. Persian alignment uses a pinned
+[Persian XLSR CTC model](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)
+and real CTC Viterbi paths, not an English aligner or uniform timestamps. ZWNJ
+joins characters within the same mapped word. Unsupported characters, incomplete
+paths, low confidence and invalid timestamps are quarantined. No UNK fallback.
+
+On Kaggle, after preparing valid records, the same component can serve a future
+larger dataset independently of this phase:
+
+```python
+from streaming_asr.simulation.fastmss import source_cutset, simulate
+
+cuts = source_cutset(aligned_records)
+receipt = simulate(
+    cuts, aligned_records, new_meeting_directory,
+    seed=12345, duration=60, target_overlap=0.2,
+    boost_overlap_factor=1.5, speakers=2,
+    # Optional: hmm_params, reverberate/rirs, add_noise/noise_files.
+)
+```
+
+Future callers can change speaker count, duration, HMM parameters, overlap
+boosting and augmentation assets. The Phase 1 caller enforces exactly two
+speakers. Calibrate on short mixtures before generating a larger collection;
+boost factors do not guarantee overlap percentages. Primary overlap is the
+union of aligned word intervals per speaker: `D2/T` over the mixture timeline,
+`D2/A` relative to total speaker activity, and `2*D2/A` for overlapping
+speaker-seconds in two-speaker meetings. Utterance-extent overlap is also recorded.
+
+Each meeting contains `input.wav`, both `speaker_N.wav` references and transcripts,
+`cuts.jsonl.gz`, raw FastMSS integrity receipts and `meeting.json` with source placements,
+word times, activity, target/measured overlap, seed, HMM configuration and hashes.
+Final audio follows the accepted LibriCSS mono/16kHz/FLOAT/-23 LUFS input contract;
+one common loudness gain preserves reference amplitude relationships. Every
+production meeting is a resume unit; incomplete attempts remain as evidence.
+New transient raw PCM files are released after validation; `retain_raw=True`
+is available when a future caller needs them. Prior run/cache files are preserved.
+Source reuse counts distinguish four hours of mixtures from unique source speech.
+Outputs and credentials never belong in Git.
+
+Acoustic reports distinguish encoder states, ReLU feature masks, auxiliary CTC
+logits/log-probabilities and actual transducer Joint logits. These outputs cannot
+establish Persian recognition. Tensor-window diagnostics do not establish live
+streaming-state parity, fixed speaker identity or waveform separation quality.
+
+FastMSS academic citation, as supplied by its repository:
+
+```bibtex
+@inproceedings{polok2026mindthegap,
+  author = {Polok, Alexander and Medennikov, Ivan and Watanabe, Shinji and {\v{C}}ernock{\'y}, Jan and Burget, Luk{\'a}{\v{s}} and Cornell, Samuele},
+  title = {Mind the Gap: Impact of Synthetic Conversational Data on Multi-Talker {ASR} and Speaker Diarization},
+  booktitle = {Proc. Interspeech},
+  year = {2026}
+}
+```

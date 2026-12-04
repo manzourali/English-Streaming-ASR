@@ -1,0 +1,32 @@
+{
+  "schema": "persian-acoustic/1",
+  "seed": 20261204,
+  "speakers_per_meeting": 2,
+  "overlap_targets": [0.1, 0.2, 0.3, 0.4],
+  "meeting_seconds": 60,
+  "full_mixture_seconds": 14400,
+  "smoke_seconds": 20,
+  "calibration": {"boost_factors": [0.15, 0.5, 1.5, 5.0], "samples_per_factor": 2, "seconds": 20, "max_target_error": 0.08},
+  "source": {"minimum_clips": 8, "maximum_clips": 32, "minimum_speakers": 2, "per_speaker": 8, "minimum_votes": 1},
+  "acquisition": {"new_bytes_per_command": 16777216, "cache_root": "/kaggle/working/surt-pilot-2/acquisition-cache", "retry_429": 2, "backoff_seconds": 2, "maximum_backoff_seconds": 30, "seconds": 900},
+  "alignment": {
+    "model": "jonatasgrosman/wav2vec2-large-xlsr-53-persian",
+    "revision": "234714078a1398a9db88194c5a40fefe6f376dc1",
+    "minimum_word_score": 0.15,
+    "minimum_clip_seconds": 1,
+    "maximum_clip_seconds": 12,
+    "maximum_model_bytes": 1400000000,
+    "license": "Apache-2.0",
+    "duration_discrepancy_policy": "record MP3 reported and actual decoded durations separately; align actual samples; no historical gate waiver"
+  },
+  "fastmss": {
+    "revision": "43cdb64fe9ffd2b1b844009ab8ad7eaf7cd1fd80",
+    "simulator_sha256": "9601d8e3f6f63c9cfb96fb099df46da39fc6fbdf56eaf1a1251383342802c7ff",
+    "reverberate": false,
+    "add_noise": false
+  },
+  "audio": {"sample_rate": 16000, "channels": 1, "subtype": "FLOAT", "loudness_lufs": -23.0},
+  "limits": {"min_free_bytes": 1073741824, "disk_bytes": 8589934592, "inference_seconds": 7200, "per_meeting_seconds": 180},
+  "training_allowed": false,
+  "full_run_requires_five_gates_and_user_review": true
+}

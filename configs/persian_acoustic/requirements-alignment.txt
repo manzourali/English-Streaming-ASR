@@ -1,0 +1,11 @@
+# Separate --system-site-packages venv based on pinned SURT Python. --no-deps:
+# inherit protected Torch/torchaudio/numpy; audit before and after installation.
+transformers==4.44.2
+tokenizers==0.19.1
+huggingface-hub==0.24.7
+safetensors==0.4.5
+regex==2024.7.24
+requests==2.32.3
+charset-normalizer==3.3.2
+idna==3.8
+certifi==2024.8.30

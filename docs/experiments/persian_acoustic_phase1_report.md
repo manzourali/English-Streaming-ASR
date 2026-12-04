@@ -1,0 +1,178 @@
+# Persian acoustic Phase 1 — implementation and evidence status
+
+Date: 2026-12-04. Scope: a separate acoustic feasibility experiment using the
+unchanged English SURT 2.0 Base checkpoint/tokenizer. Existing accepted phases,
+English evaluation behavior and historical reports are preserved.
+
+## 1. Repository audit and change inventory
+
+[Audit, inspected paths, source pins and initial plan](persian_acoustic_phase1_audit_2026-12-04.md).
+The working tree was clean before implementation. No branches, commits, pushes,
+dependency installation, local tests, audio processing or model loads were made.
+Only small official upstream source files were fetched for compatibility review.
+
+New files:
+
+| File | Purpose |
+| --- | --- |
+| `src/streaming_asr/simulation/__init__.py` | Reusable package API |
+| `src/streaming_asr/simulation/contracts.py` | Original-text mapping, strict word validation, interval union and overlap definitions |
+| `src/streaming_asr/simulation/alignment.py` | Persian-only pinned CTC processor and Viterbi word extraction, no UNK/utterance fallback |
+| `src/streaming_asr/simulation/fastmss.py` | Validated Lhotse sources, configurable N-speaker simulator adapter, references/provenance/audio validation |
+| `configs/persian_acoustic/phase1.json` | Independent source, calibration, audio, disk and review limits |
+| `configs/persian_acoustic/requirements-simulation.txt` | Overlay configuration dependency pins |
+| `configs/persian_acoustic/requirements-native.txt` | Required native RIR dependency pin, even for dry FastMSS imports |
+| `configs/persian_acoustic/requirements-alignment.txt` | Separate Persian processor dependency pins |
+| `scripts/persian_acoustic/common.py` | Kaggle guard, immutable receipts, source/config seals, stage lock, budget |
+| `scripts/persian_acoustic/acquisition.py` | Existing Probe/RangeReader/cache/metadata reuse, bounded 429 backoff, available-member selection |
+| `scripts/persian_acoustic/prepare.py` | Bounded source decode, explicit resampling, alignment quarantine and source CutSet |
+| `scripts/persian_acoustic/generate.py` | One smoke sample, reviewed calibration, balanced production and per-meeting resume |
+| `scripts/persian_acoustic/diagnostics.py` | Existing English load/decode, read-only hooks, CTC/Joint separation, model/asset identity |
+| `scripts/persian_acoustic/download_aligner.py` | Bounded integrity-checked public alignment model cache with existing reservation helper |
+| `scripts/persian_acoustic/report.py` | Observed aggregate reports and small private review bundle |
+| `scripts/persian_acoustic/run.py` | Explicit CLI stages, five-gate report, production approval enforcement |
+| `scripts/persian_acoustic/env.sh` | Independent paths and accepted runtime linkage |
+| `scripts/persian_acoustic/setup.sh` | Protected-stack audits, isolated FastMSS overlay and alignment environment |
+| `tests/test_persian_acoustic.py` | Contract tests, written but not executed |
+| `docs/KAGGLE_PERSIAN_ACOUSTIC_PHASE1_FA.md` | Exact-pushed-SHA Kaggle cells, secret bridge, review boundary and resume |
+| `docs/experiments/persian_acoustic_phase1_audit_2026-12-04.md` | Audit and implementation plan |
+| `docs/experiments/persian_acoustic_phase1_report.md` | This dedicated report |
+
+Modified existing file: **README.md only**, appending integration documentation,
+reuse example, evidence boundaries and the official academic citation. No shared
+utility behavior, prior configuration, notebook phase or model script was edited.
+
+## 2. Limited CV27 API acquisition
+
+**Not executed / not passed in this session.** The local host is not Kaggle and
+has no authorized Kaggle Secret runtime. Existing prior access evidence remains
+historical; it is not counted as success for the new smoke.
+
+Configured source: Common Voice Persian 27.0, release
+`cv-corpus-27.0-2026-09-11`, dataset `cmu5xazgy00finq074vaqo1b3`, CC0-1.0.
+The new stage uses `UserSecretsClient().get_secret('Persian_ASR_SURT')` through
+the existing `MDC_API_KEY` child environment mechanism, then the existing `Probe`,
+`clean_key`, identity check, signed URL and `RangeReader` implementation.
+It preserves the old cumulative 256MiB reservation cap and cache ledger, with
+at most 16MiB new reservations in a command. No complete archive download.
+
+All complete available cached members are joined to bounded complete train.tsv
+before seeded speaker/clip selection. The smoke profile retains 8–32 clips,
+at least two source speakers, positive votes and no down-votes. Local member
+checksums validate transport/cache consistency, not authenticity or the
+full-archive API checksum. Source diversity, durations and access success remain
+unknown until acquisition/decoding reports exist.
+
+Exact operational stop: if the sequential gzip prefix lacks enough complete
+matching audio within these limits, stop rather than fetching the whole archive.
+Restoring only selected MP3s without the original ledger/cache is insufficient
+for this authenticated Range-cache acquisition route.
+
+## 3. Persian forced alignment
+
+**Not executed / not passed.** Implemented candidate: Persian-trained XLSR CTC at
+`jonatasgrosman/wav2vec2-large-xlsr-53-persian`, revision
+`234714078a1398a9db88194c5a40fefe6f376dc1`. The official model card explicitly
+documents Persian training and 16kHz input. The original SURT tokenizer is never
+used for Persian alignment targets.
+
+Real CTC forced alignment must cover every target-character occurrence. Words
+retain original transcript spans, normalized forms, posterior score and actual
+frame-derived timestamps. ZWNJ joins within a word. Unsupported characters,
+blank/UNK targets, failed alignment, low confidence, nonmonotonic or invalid times
+are quarantined. Actual decoded duration is retained separately from MP3 header
+duration. No fabricated or uniform timestamps are substituted.
+
+The default score threshold is an uncalibrated automatic quality filter. Its
+reliability on CV27 must be established through real sample inspection; it is
+not a validated Persian alignment accuracy result. Successful-alignment count,
+failure reasons, unique source duration and source speaker count are **unmeasured**.
+
+## 4. Short two-speaker FastMSS sample
+
+**Not executed / not passed.** The reusable adapter is implemented against
+FastMSS `43cdb64fe9ffd2b1b844009ab8ad7eaf7cd1fd80`; its installed Python/YAML
+files are compared to pinned Git bytes before the runtime audit passes.
+The initial smoke is one approximately 20-second, two-speaker sample. No large
+calibration collection or production begins before its SURT compatibility gate.
+
+Outputs preserve mixture, per-speaker references/transcripts, word alignments,
+activity, original clip references, speaker metadata, seed/config and Lhotse
+CutSet. Float offsets are snapped to the actual sample placements used by
+FastMSS. Mix and references share the accepted -23 LUFS scalar normalization.
+Audio is mono 16kHz FLOAT WAV; source resampling is explicit and recorded.
+
+Target overlap and realized overlap are separate. Main activity is the union
+of forced-aligned word intervals per speaker, not the whole utterance envelope.
+For two speakers, D2/T is timeline overlap; D2/A is overlap relative to all
+speaker-seconds; 2D2/A measures the fraction of active speaker-seconds in overlap.
+Utterance-envelope overlap is recorded separately. No overlap measurements exist
+for this session.
+
+## 5. Original SURT on that same sample
+
+**Not executed / not passed.** The adapter calls the existing accepted English
+`load()` and `decode()` functions without changes. This retains original source
+audits, strict checkpoint load, English token identities, FP32/B=1, beam=4,
+chunk=32/left-chunks=4 and KaldifeatFbank defaults. No training/loss call occurs.
+
+Recorded on successful execution: original checkpoint/tokenizer hashes,
+before/after full model-state digests, tensor shapes/distributions/zero and
+NaN/Inf counts, encoder and mask time windows, per-branch mask means, auxiliary
+CTC linear logits and CTC LogSoftmax outputs, posterior/blank/entropy statistics,
+and actual transducer Joint logits from beam search. Masks are nonnegative ReLU
+feature multipliers, not normalized probabilities or separated waveforms.
+Mask entropy and waveform separation scores are intentionally inapplicable.
+
+Consecutive output-window statistics are available, but this path is the accepted
+whole-file bounded-context decode. It does not establish a new incremental-state
+streaming equivalence or live-latency result. All numerical statistics, model
+runtime behavior and checkpoint immutability during execution are **unmeasured**
+in this session. No Persian recognition capability is claimed.
+
+## Production and final evaluation status
+
+**Not started.** `five-gates.json` is created only after all five successful
+receipts and all artifact hashes verify. Production/calibration additionally
+require a user review receipt bound to that exact report hash; no such approval
+has been obtained or generated. The user's requested approval boundary remains.
+
+After approval, short calibration selects boost factors by measured overlap;
+failure to cover any requested target within the configured tolerance stops
+generation. Production assigns balanced seeded target levels, accumulating
+about one hour of measured mixture duration per level, with the final complete
+utterance retained. Repetition counts distinguish mixture hours from unique
+source hours. Disk is estimated before generation and per meeting. Completed
+meeting/inference receipts support resume; incomplete attempts stay intact.
+Reports expose final target errors rather than calling nominal labels exact.
+
+The small smoke pool is intentionally reusable for a technical acoustic test;
+it must not be presented as a diverse four-hour unique-source training dataset.
+Larger future pools use the same reusable module with separately configured
+acquisition/quality limits. No train/validation/test splits are introduced.
+
+## Validation actually performed
+
+- Read-only repository and pinned upstream source inspection.
+- Python files parsed with `ast.parse`; configuration parsed as JSON; no imports
+  or experimental code executed by this inspection.
+- Shell files and documented shell cells checked for Bash syntax.
+- Git diff/whitespace and final file inventory inspected.
+
+Unit tests were written, **not run**, under the standing project rule requiring
+explicit test authorization and Kaggle execution. No GPU runtime is connected
+here. No API dataset/audio request, forced alignment, FastMSS real sample, SURT
+sample or four-hour dataset has been validated. These are exact remaining
+acceptance blockers, not successful experiment results.
+
+## Primary references and reuse
+
+- [Official FastMSS and its academic citation](https://github.com/popcornell/FastMSS):
+  Polok et al., *Mind the Gap: Impact of Synthetic Conversational Data on
+  Multi-Talker ASR and Speaker Diarization*, Proc. Interspeech, 2026.
+- [Official Persian XLSR model card](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian).
+- [CV27 source](https://mozilladatacollective.com/datasets/cmu5xazgy00finq074vaqo1b3).
+- README provides dependency boundaries, source manifest schema, overlap
+  definitions, output structure and a reusable N-speaker adapter example.
+- [Kaggle workflow](../KAGGLE_PERSIAN_ACOUSTIC_PHASE1_FA.md) supplies all execution
+  cells, five-gate review, explicit approval schema and restart requirements.
