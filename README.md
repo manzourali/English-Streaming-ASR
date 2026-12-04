@@ -150,7 +150,7 @@ larger dataset independently of this phase:
 ```python
 from streaming_asr.simulation.fastmss import source_cutset, simulate
 
-cuts = source_cutset(aligned_records)
+cuts = source_cutset(aligned_records, speech_padding_seconds=0.05)
 receipt = simulate(
     cuts, aligned_records, new_meeting_directory,
     seed=12345, duration=60, target_overlap=0.2,
@@ -161,7 +161,11 @@ receipt = simulate(
 
 Future callers can change speaker count, duration, HMM parameters, overlap
 boosting and augmentation assets. The Phase 1 caller enforces exactly two
-speakers. Calibrate on short mixtures before generating a larger collection;
+speakers. Optional aligned speech views retain all words and internal pauses,
+remove only leading/trailing context beyond the supplied padding, and record
+the original source offset without rewriting source WAVs. The Phase 1 caller
+uses these same views for smoke, calibration and production. Calibrate at the
+production meeting length, including disjoint-seed validation, before generating a larger collection;
 boost factors do not guarantee overlap percentages. Primary overlap is the
 union of aligned word intervals per speaker: `D2/T` over the mixture timeline,
 `D2/A` relative to total speaker activity, and `2*D2/A` for overlapping

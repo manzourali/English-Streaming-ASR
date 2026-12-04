@@ -7,7 +7,21 @@
   "full_mixture_seconds": 14400,
   "smoke_seconds": 20,
   "smoke_search": {"maximum_attempts": 4, "boost_factors": [1.5, 5.0]},
-  "calibration": {"boost_factors": [0.15, 0.5, 1.5, 5.0], "samples_per_factor": 2, "seconds": 20, "max_target_error": 0.08},
+  "generation": {"speech_padding_seconds": 0.05, "source_view": "aligned first-to-last word plus padding; original waveforms and internal gaps retained"},
+  "calibration": {
+    "seconds": 60, "samples_per_factor": 2, "max_target_error": 0.08,
+    "profiles": [
+      {"boost": 0.15, "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25], "beta_th": 0.57, "beta_ts": 0.4, "beta_ir": 0.5, "beta_bc": 0.5}},
+      {"boost": 0.5, "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25], "beta_th": 0.57, "beta_ts": 0.4, "beta_ir": 0.5, "beta_bc": 0.5}},
+      {"boost": 1.5, "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25], "beta_th": 0.57, "beta_ts": 0.4, "beta_ir": 0.5, "beta_bc": 0.5}},
+      {"boost": 5.0, "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25], "beta_th": 0.57, "beta_ts": 0.4, "beta_ir": 0.5, "beta_bc": 0.5}},
+      {"boost": 20.0, "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25], "beta_th": 0.57, "beta_ts": 0.4, "beta_ir": 0.5, "beta_bc": 0.5}},
+      {"boost": 1.5, "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25], "beta_th": 0.57, "beta_ts": 0.4, "beta_ir": 1.5, "beta_bc": 1.5}},
+      {"boost": 5.0, "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25], "beta_th": 0.57, "beta_ts": 0.4, "beta_ir": 1.5, "beta_bc": 1.5}},
+      {"boost": 5.0, "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25], "beta_th": 0.57, "beta_ts": 0.4, "beta_ir": 4.0, "beta_bc": 4.0}},
+      {"boost": 20.0, "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25], "beta_th": 0.57, "beta_ts": 0.4, "beta_ir": 4.0, "beta_bc": 4.0}}
+    ]
+  },
   "source": {"minimum_clips": 8, "maximum_clips": 32, "minimum_speakers": 2, "per_speaker": 8, "minimum_votes": 1},
   "acquisition": {"new_bytes_per_command": 268435456, "cache_root": "/kaggle/working/surt-pilot-2/acquisition-cache", "retry_429": 2, "backoff_seconds": 2, "maximum_backoff_seconds": 30, "seconds": 900},
   "alignment": {

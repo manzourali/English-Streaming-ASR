@@ -100,6 +100,79 @@ def test_valid_alignment_preserves_gaps_without_uniform_timestamps():
     validate_words(words, "سلام دنیا", 3, min_score=.15)
 
 
+def test_source_view_trims_only_edges_and_rebases_word_times(monkeypatch):
+    from lhotse import AudioSource, Recording
+    from streaming_asr.simulation import fastmss
+
+    def recording(path, recording_id):
+        return Recording(id=recording_id, sources=[AudioSource(type="file", channels=[0], source=path)],
+                         sampling_rate=16000, num_samples=48000, duration=3)
+
+    monkeypatch.setattr(Recording, "from_file", recording)
+    monkeypatch.setattr(fastmss, "validate_audio", lambda p: dict(sha256="digest", duration=3))
+    monkeypatch.setattr(fastmss, "sha256", lambda p: "digest")
+    words = [dict(word="سلام", start=.5, end=1, score=.9),
+             dict(word="دنیا", start=1.5, end=2, score=.9)]
+    records = [dict(source_id=s, speaker=s, audio="/unused.wav", audio_sha256="digest",
+                    alignment=dict(words=words, text=dict(normalized="سلام دنیا", original="سلام دنیا")))
+               for s in ("a", "b")]
+    full = list(fastmss.source_cutset(records))
+    trimmed = list(fastmss.source_cutset(records, speech_padding_seconds=.05))
+    assert full[0].start == 0 and full[0].duration == 3
+    assert trimmed[0].start == pytest.approx(.45)
+    assert trimmed[0].duration == pytest.approx(1.6)
+    alignment = trimmed[0].supervisions[0].alignment["word"]
+    assert [w.start for w in alignment] == pytest.approx([.05, 1.05])
+    assert alignment[1].start - (alignment[0].start + alignment[0].duration) == pytest.approx(.5)
+    assert trimmed[0].recording.sources == full[0].recording.sources
+    assert words[0]["start"] == .5  # source evidence never mutated
+
+
+@pytest.mark.parametrize("validation_ratio", [.1, .4])
+def test_calibration_weights_durations_and_requires_disjoint_validation(tmp_path, monkeypatch, validation_ratio):
+    scripts = Path(__file__).resolve().parents[1] / "scripts/persian_acoustic"
+    spec = importlib.util.spec_from_file_location("pa_cal_common", scripts / "common.py")
+    common = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(common)
+    monkeypatch.setitem(sys.modules, "common", common)
+    spec = importlib.util.spec_from_file_location("pa_cal_generate", scripts / "generate.py")
+    generate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generate)
+    profile = dict(boost=5, hmm_params=dict(beta_ir=1.5, beta_bc=1.5))
+    config = dict(seed=123, meeting_seconds=60, overlap_targets=[.1], generation=dict(speech_padding_seconds=.05),
+                  calibration=dict(seconds=60, samples_per_factor=2, profiles=[profile], max_target_error=.08))
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    monkeypatch.setattr(generate, "stage", lambda *a: nullcontext(True))
+    monkeypatch.setattr(generate, "sources", lambda *a: ([], []))
+    monkeypatch.setattr(generate, "budget", lambda *a: None)
+    calls, completed = [], []
+
+    def fake_simulate(cuts, rows, destination, **kwargs):
+        calls.append(kwargs)
+        if kwargs["seed"] == 123:
+            overlap, duration = 0, 60
+        elif kwargs["seed"] == 124:
+            overlap, duration = 12, 72
+        else:
+            overlap, duration = validation_ratio * 60, 60
+        return dict(actual_overlap=dict(overlap_timeline_ratio=overlap / duration,
+                                         overlap_seconds=overlap, mixture_seconds=duration))
+
+    monkeypatch.setattr(generate, "simulate", fake_simulate)
+    monkeypatch.setattr(generate, "complete", lambda *a: completed.append(a))
+    if validation_ratio == .1:
+        generate.calibration(tmp_path)
+        assert len(completed) == 1
+    else:
+        with pytest.raises(ValueError, match="Calibration/validation"):
+            generate.calibration(tmp_path)
+        assert completed == []
+    report = common.read(tmp_path / "calibration/report.json")
+    assert report["trials"][0]["mean"] == pytest.approx(12 / 132)
+    assert [c["seed"] for c in calls] == [123, 124, 1123]
+    assert all(c["duration"] == 60 and c["hmm_params"] == profile["hmm_params"] for c in calls)
+
+
 def test_empty_alignment_is_not_full_coverage():
     with pytest.raises(ValueError):
         validate_words([], "", 3)

@@ -339,6 +339,11 @@ SH
 و waveform تطبیق دهید. `alignment/*/aligned.json` زمان واژه و نگاشت اصلی را نگه می‌دارد.
 اختلاف header MP3 و samples رمزگشایی‌شده جدا ثبت می‌شود؛ gate تاریخی مرحلهٔ ۲ بسته نمی‌شود.
 
+برای شبیه‌سازی، از نخستین تا آخرین واژه با ۵۰ میلی‌ثانیه حاشیه در دو طرف یک نمای
+Lhotse ساخته می‌شود. فایل WAV و هم‌ترازی اصلی تغییر نمی‌کنند؛ سکوت‌های بین واژه‌ها
+حفظ می‌شوند. زمان واژه‌ها در نمای کوتاه‌شده به همان اندازه جابه‌جا و مبدأ منبع در
+`meeting.json` ثبت می‌شود. این نما در smoke، کالیبراسیون و تولید یکسان است.
+
 ## ۵. انتخاب یک نمونهٔ کوتاه دوگوینده‌ای
 
 ```bash
@@ -445,18 +450,47 @@ SHA256 واقعی همان `five-gates.json` باشد؛ ابزار این receip
 %%bash
 set -euo pipefail
 source /kaggle/working/persian-acoustic-phase1/project/scripts/persian_acoustic/env.sh
-bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 08-production bash <<'SH'
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 08-calibration bash <<'SH'
 set -euo pipefail
 python "$PROJECT/scripts/persian_acoustic/run.py" calibrate "$RUN" --approval "$RUN/approval.json"
+python "$PROJECT/scripts/persian_acoustic/run.py" report "$RUN"
+SH
+```
+
+پس از موفقیت کالیبراسیون و بررسی گزارش آن، تولید و ارزیابی:
+
+```bash
+%%bash
+set -euo pipefail
+source /kaggle/working/persian-acoustic-phase1/project/scripts/persian_acoustic/env.sh
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 08-production bash <<'SH'
+set -euo pipefail
 python "$PROJECT/scripts/persian_acoustic/run.py" full "$RUN" --approval "$RUN/approval.json"
 python "$PROJECT/scripts/persian_acoustic/run.py" evaluate-full "$RUN" --icefall "$ICEFALL" --assets "$ASSETS"
 python "$PROJECT/scripts/persian_acoustic/run.py" report "$RUN"
 SH
 ```
 
-کالیبراسیون با چند نمونهٔ کوتاه، boostهای مختلف و seed مشترک انجام می‌شود؛ اگر فاصلهٔ
-هر target از میانگین اندازه‌گیری‌شده بیش از ۸ واحد درصد باشد، تولید متوقف است. برای
-تغییر grid/config، attempt نسخه‌بندی‌شدهٔ تازه لازم است؛ نتایج قبلی ویرایش نشوند.
+کالیبراسیون ۹ پروفایل از احتمال هم‌پوشانی (`boost`) و عمق آن (`beta_ir/beta_bc`)
+را با دو seed مشترک و نمونه‌های ۶۰ثانیه‌ای، هم‌اندازهٔ تولید، بررسی می‌کند. نسبت هر
+پروفایل از مجموع ثانیه‌های هم‌پوشانی تقسیم بر مجموع طول نمونه‌ها محاسبه می‌شود.
+اگر چهار هدف پوشش داده شوند، هر پروفایل منتخب یک بار با seed مستقل اعتبارسنجی می‌شود.
+حداکثر ۱۸ نمونهٔ کالیبراسیون و ۴ نمونهٔ اعتبارسنجی ساخته می‌شود؛ این مدت صوت مصنوعی
+است، نه زمان اجرای تضمین‌شده. خطای مجاز هم در کالیبراسیون و هم اعتبارسنجی همان ۸ واحد
+درصد است؛ اگر هر هدف شکست بخورد، تولید متوقف می‌شود. نسبت نهایی تولید هم بررسی
+می‌شود و در صورت شکست، gate تولید موفق اعلام نمی‌شود. گزارش در `calibration/report.json`
+و لاگ پیشرفت هر پروفایل است. برای تغییر grid/config، run تازه لازم است.
+
+رفع شکست نسخهٔ نخست با نسبت‌های ۰ تا ۰٫۸۵٪: دامنهٔ boost به‌تنهایی کافی نبود؛ در
+نمونهٔ منتخب، هم‌پوشانی بازهٔ کلیپ ۲۴٫۵۶٪ ولی هم‌پوشانی واژه فقط ۱٫۳۵٪ بود. نسخهٔ
+اصلاح‌شده از نمای محدودهٔ گفتار، کنترل عمق هم‌پوشانی و اعتبارسنجی مستقل استفاده
+می‌کند. این تغییر هنوز تضمین موفقیت تجربی نیست و معیار قبولی کاهش نیافته است.
+در همان نشست Kaggle، commit جدید را در سلول ۱ وارد و سلول‌های ۱ تا ۷ را اجرا کنید؛
+run قبلی و approval آن را حفظ کنید. cache و مدل‌ها بازاستفاده می‌شوند و هم‌ترازی
+در run جدید دوباره اجرا می‌شود. approval قدیمی به run و هش قدیمی وابسته است؛ آن را
+کپی نکنید. تأیید run جدید باید به `five-gates.json` همان run اشاره کند. سپس سلول ۸
+را ابتدا فقط تا فرمان `calibrate` اجرا و گزارش را بررسی کنید؛ `full` و `evaluate-full`
+را فقط پس از موفقیت کالیبراسیون اجرا کنید.
 overlap اصلی از union بازه‌های واژه برای هر گوینده محاسبه می‌شود:
 `D2 / T` زمان فعالیت همزمان روی timeline، `D2 / A` نسبت به مجموع speaker-seconds،
 و `2*D2 / A` سهم speaker-seconds هم‌پوشان است. overlap بازهٔ کامل utterance جداست.

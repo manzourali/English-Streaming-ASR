@@ -205,3 +205,42 @@ files and shared caches remain intact. Acquisition reuses the bounded cache;
 alignment runs again for the new immutable run. The correction has received
 static syntax/diff inspection only. Regression tests were written, not run;
 real FastMSS/Kaggle verification remains pending.
+
+## Calibration failure and source-view correction — 2026-12-04
+
+The user supplied successful five-gate evidence and approved four-hour generation
+for run `fa-acoustic-20261204T145705-bb9000`; see the dedicated
+[smoke review](persian_acoustic_phase1_review_2026-12-04.md). Production did not
+start: the initial calibration means for boosts 0.15/0.5/1.5/5.0 were
+0%/0%/0.85%/0.68% word-level timeline overlap. No requested level was covered.
+That failure is preserved and is not converted into an accepted result.
+
+The selected smoke's receipt exposes 24.5624% utterance-extent overlap but only
+1.35136% word overlap. Leading/trailing context absorbs much of the nominal
+overlap. Static inspection of the exact pinned FastMSS simulator (SHA256 matches
+the configured `9601d8e3...2c7ff`) and `hmm_turn_taking.py` confirms that boost
+rescales transition probabilities; `beta_ir` and `beta_bc` separately control
+sampled overlap depth. Increasing boost alone is not a percentage controller.
+
+The reusable adapter now optionally creates sample-aligned Lhotse source views
+from first to last aligned word plus 50ms padding, preserving all words,
+internal pauses, original waveforms and original alignments. View offsets are
+recorded alongside meeting placements. Smoke, calibration and production use
+the same configured source views. The default adapter API without this option
+continues to expose the full source recording.
+
+Nine explicit boost/depth profiles, each at two shared seeds, are calibrated at
+the 60-second production length. Ratios are duration weighted. If calibration
+covers every level, four additional target-specific meetings with disjoint seeds
+validate the selected settings. Both coverage and validation must meet the
+unchanged 8 percentage-point tolerance. Production uses the complete selected
+profile, then fails its own gate if final measured target errors exceed tolerance.
+The notebook separates calibration from production to expose this decision.
+
+These are code corrections, not observed successful calibration. Regression
+tests for source-view rebasing and independent calibration validation were
+written but not run. Only static Python/JSON/notebook/Bash syntax and diff
+inspection were performed locally. The changed implementation/configuration
+requires a fresh exact-commit run; existing downloads and model caches remain,
+and the old failed run/approval retain their original meaning. Do not copy the
+old approval into a different run. Four-hour data has not been generated here.

@@ -13,7 +13,8 @@ def sources(run):
     gate = read(run / "alignment-completed.json")
     verify_seal(run, gate["files"])
     rows = read(run / "alignment/accepted.json")
-    return rows, source_cutset(rows)
+    cfg = read(run / "config.json")
+    return rows, source_cutset(rows, speech_padding_seconds=cfg["generation"]["speech_padding_seconds"])
 
 
 def calibration(run):
@@ -26,27 +27,50 @@ def calibration(run):
         folder.mkdir()
         trials = []
         duration = cfg["calibration"]["seconds"]
-        for index, boost in enumerate(cfg["calibration"]["boost_factors"]):
-            values = []
+        if duration != cfg["meeting_seconds"] or not 1 <= len(cfg["calibration"]["profiles"]) <= 12:
+            raise ValueError("Calibration must be bounded and match production meeting duration")
+        for index, profile in enumerate(cfg["calibration"]["profiles"]):
+            values, overlap_seconds, mixture_seconds = [], 0.0, 0.0
             for replicate in range(cfg["calibration"]["samples_per_factor"]):
                 budget(run, int((duration + 24) * 16000 * 4 * 6))
-                meeting = simulate(cuts, rows, folder / f"boost-{index}-{replicate}",
+                meeting = simulate(cuts, rows, folder / f"profile-{index}-{replicate}",
                     seed=cfg["seed"] + replicate, duration=duration,
-                    target_overlap=0.0, boost_overlap_factor=boost, speakers=2)
+                    target_overlap=0.0, boost_overlap_factor=profile["boost"],
+                    hmm_params=profile["hmm_params"], speakers=2)
                 values.append(meeting["actual_overlap"]["overlap_timeline_ratio"])
-            trials.append(dict(boost=boost, realized_ratios=values, mean=sum(values) / len(values)))
+                overlap_seconds += meeting["actual_overlap"]["overlap_seconds"]
+                mixture_seconds += meeting["actual_overlap"]["mixture_seconds"]
+            trials.append(dict(**profile, realized_ratios=values, mean=overlap_seconds / mixture_seconds,
+                               mixture_seconds=mixture_seconds, overlap_seconds=overlap_seconds))
+            print(f"Calibration profile {index + 1}: boost={profile['boost']}, "
+                  f"beta_ir={profile['hmm_params']['beta_ir']}, word overlap={trials[-1]['mean']:.2%}", flush=True)
         targets = {str(target): min(trials, key=lambda x: abs(x["mean"] - target))
                    for target in cfg["overlap_targets"]}
-        report = dict(trials=trials, targets=targets,
+        coverage = all(abs(t["mean"] - float(k)) <= cfg["calibration"]["max_target_error"]
+                       for k, t in targets.items())
+        # Selection and validation use different seeds. Validation also uses
+        # production-length meetings; never tune on production outcomes.
+        validation = {}
+        for index, (target, profile) in enumerate(targets.items() if coverage else []):
+            budget(run, int((duration + 24) * 16000 * 4 * 6))
+            meeting = simulate(cuts, rows, folder / f"validation-{index}",
+                seed=cfg["seed"] + 1000 + index, duration=duration,
+                target_overlap=float(target), boost_overlap_factor=profile["boost"],
+                hmm_params=profile["hmm_params"], speakers=2)
+            ratio = meeting["actual_overlap"]["overlap_timeline_ratio"]
+            validation[target] = dict(realized_ratio=ratio, absolute_target_error=abs(ratio - float(target)))
+        report = dict(trials=trials, targets=targets, validation=validation,
+                      source_view=cfg["generation"],
                       max_target_error=cfg["calibration"]["max_target_error"],
-                      acceptable=all(abs(t["mean"] - float(k)) <= cfg["calibration"]["max_target_error"]
-                                     for k, t in targets.items()),
-                      note="Calibration samples are separate from production; short-sample sampling error remains")
+                      acceptable=coverage and len(validation) == len(targets) and
+                                 all(v["absolute_target_error"] <= cfg["calibration"]["max_target_error"]
+                                     for v in validation.values()),
+                      note="Duration-weighted calibration and disjoint-seed validation, both at production meeting length; finite-sample error remains")
         write(folder / "report.json", report)
         # Preserve failed calibration evidence and stop. Adjusting the config
         # creates a fresh versioned run, never edits existing trial outcomes.
         if not report["acceptable"]:
-            raise ValueError("Calibration does not cover all four requested target levels within configured tolerance")
+            raise ValueError("Calibration/validation does not cover all four word-overlap targets; inspect calibration/report.json")
         complete(run, "calibration", report, [p for p in folder.rglob("*") if p.is_file()])
 
 
@@ -168,7 +192,8 @@ def full(run, approval):
                 budget(run, int((remaining + 12) * 16000 * 18 * 1.2))
                 meeting = simulate(cuts, rows, attempt,
                     seed=cfg["seed"] + 10000 + index, duration=remaining,
-                    target_overlap=target, boost_overlap_factor=calibration_report["targets"][str(target)]["boost"], speakers=2)
+                    target_overlap=target, boost_overlap_factor=calibration_report["targets"][str(target)]["boost"],
+                    hmm_params=calibration_report["targets"][str(target)]["hmm_params"], speakers=2)
                 meeting_path = attempt / "meeting.json"
             usage.update(meeting["source_usage"])
             accumulated[target] += meeting["actual_overlap"]["mixture_seconds"]
@@ -192,4 +217,6 @@ def full(run, approval):
                       source_repetition_disclosed=True,
                       overlap_targets_supported=all(g["absolute_target_error"] <= cfg["calibration"]["max_target_error"] for g in groups.values()))
         write(folder / "report.json", report)
+        if not report["overlap_targets_supported"]:
+            raise ValueError("Measured production overlap misses target tolerance; evidence retained in production/report.json")
         complete(run, "production", report, [p for p in folder.rglob("*") if p.is_file()])

@@ -1,6 +1,7 @@
 """Reusable FastMSS adapter. No corpus-specific acquisition or SURT model edits."""
 import hashlib
 import json
+import math
 import random
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -31,9 +32,9 @@ def validate_audio(path):
                 peak=peak, clipped_samples=int((np.abs(wave) >= 1).sum()), sha256=sha256(path))
 
 
-def source_cutset(records):
+def source_cutset(records, speech_padding_seconds=None):
     """Records contain validated mono WAV paths, text mappings and word times."""
-    from lhotse import CutSet, Recording, SupervisionSegment
+    from lhotse import CutSet, MonoCut, Recording, SupervisionSegment
     from lhotse.supervision import AlignmentItem
     cuts = []
     seen = set()
@@ -46,16 +47,27 @@ def source_cutset(records):
             raise ValueError("Source waveform changed after alignment")
         validate_words(row["alignment"]["words"], row["alignment"]["text"]["normalized"], info["duration"])
         recording = Recording.from_file(row["audio"], recording_id=row["source_id"])
+        start, end = 0.0, recording.duration
+        if speech_padding_seconds is not None:
+            if not math.isfinite(speech_padding_seconds) or speech_padding_seconds < 0:
+                raise ValueError("Invalid aligned speech padding")
+            # Retain every aligned word and a small context margin. This is a
+            # source view, not a rewritten waveform or compressed internal gaps.
+            words = row["alignment"]["words"]
+            start = max(0, math.floor((words[0]["start"] - speech_padding_seconds) * 16000)) / 16000
+            end = min(recording.num_samples, math.ceil((words[-1]["end"] + speech_padding_seconds) * 16000)) / 16000
         supervision = SupervisionSegment(
             id=row["source_id"], recording_id=recording.id, start=0,
-            duration=recording.duration, channel=0, speaker=row["speaker"], language="Farsi",
+            duration=end - start, channel=0, speaker=row["speaker"], language="Farsi",
             text=row["alignment"]["text"]["normalized"],
-            alignment={"word": [AlignmentItem(symbol=w["word"], start=w["start"],
+            alignment={"word": [AlignmentItem(symbol=w["word"], start=w["start"] - start,
                                                 duration=w["end"] - w["start"], score=w["score"])
                                 for w in row["alignment"]["words"]]},
-            custom={"source_id": row["source_id"], "original_text": row["alignment"]["text"]["original"]})
-        cut = recording.to_cut()
-        cut.supervisions = [supervision]
+            custom={"source_id": row["source_id"], "original_text": row["alignment"]["text"]["original"],
+                    "source_view_start": start, "source_view_end": end,
+                    "speech_padding_seconds": speech_padding_seconds})
+        cut = MonoCut(id=row["source_id"], start=start, duration=end - start, channel=0,
+                      recording=recording, supervisions=[supervision])
         cuts.append(cut)
     if len({c.supervisions[0].speaker for c in cuts}) < 2:
         raise ValueError("At least two distinct source speakers are required")
@@ -149,6 +161,7 @@ def simulate(cuts, source_records, destination, *, seed, duration, target_overla
     audio_info = validate_audio(mix_path)
     total = audio_info["duration"]
     source_lookup = {r["source_id"]: r for r in source_records}
+    source_views = {c.id: dict(start=c.start, duration=c.duration) for c in cuts}
     activity, spans, references, source_usage = defaultdict(list), [], {}, Counter()
     actual_speakers = sorted({s.speaker for s in supervisions})
     if len(actual_speakers) != speakers:
@@ -177,12 +190,14 @@ def simulate(cuts, source_records, destination, *, seed, duration, target_overla
         transcripts[supervision.speaker].append(source["alignment"]["text"]["original"])
         spans.append(dict(speaker=supervision.speaker, start=supervision.start,
                           end=supervision.end, source_id=source_id,
+                          source_view=source_views[source_id],
                           original=source["alignment"]["text"]["original"],
                           normalized=supervision.text, words=words,
                           simulation=supervision.custom))
         # Upstream retains only original_cut_id. Restore reproducible source
         # metadata on the final Lhotse output without changing FastMSS itself.
         supervision.custom.update(source_reference=source,
+                                   source_view=source_views[source_id],
                                    simulation_seed=seed, target_overlap=target_overlap)
     for index, speaker in enumerate(actual_speakers):
         (destination / f"speaker_{index + 1}.txt").write_text("\n".join(transcripts[speaker]) + "\n")
