@@ -56,16 +56,43 @@ def smoke(run):
             return
         cfg = read(run / "config.json")
         rows, cuts = sources(run)
-        budget(run, int((cfg["smoke_seconds"] + 24) * 16000 * 4 * 6))
-        # Only one short sample before SURT compatibility. Broader calibration
-        # happens AFTER the five-gate review, avoiding premature data generation.
-        receipt = simulate(cuts, rows, run / "smoke", seed=cfg["seed"],
-                           duration=cfg["smoke_seconds"], target_overlap=0.2,
-                           boost_overlap_factor=1.5, speakers=2)
-        if receipt["actual_overlap"]["overlap_seconds"] <= 0:
-            raise ValueError("Smoke sample has no measured word-level overlap")
-        complete(run, "simulation", dict(meeting="smoke/meeting.json", actual_overlap=receipt["actual_overlap"]),
-                 [p for p in (run / "smoke").rglob("*") if p.is_file()])
+        # A nominal overlap target is not a guarantee for a short stochastic
+        # meeting. Keep a bounded, predeclared search, including zero-overlap
+        # candidates as evidence. This is a compatibility smoke, not calibration
+        # or an unbiased estimate of the simulator's overlap distribution.
+        search = cfg["smoke_search"]
+        attempts = search["maximum_attempts"]
+        boosts = search["boost_factors"]
+        if not isinstance(attempts, int) or not 1 <= attempts <= 8 or not boosts:
+            raise ValueError("Invalid bounded smoke search configuration")
+        folder = run / "smoke"
+        folder.mkdir()
+        trials, selected, receipt = [], None, None
+        for index in range(attempts):
+            budget(run, int((cfg["smoke_seconds"] + 24) * 16000 * 4 * 6))
+            candidate = folder / f"attempt-{index + 1:02d}"
+            receipt = simulate(cuts, rows, candidate, seed=cfg["seed"] + index,
+                               duration=cfg["smoke_seconds"], target_overlap=0.2,
+                               boost_overlap_factor=boosts[index % len(boosts)], speakers=2)
+            overlap = receipt["actual_overlap"]
+            trial = dict(meeting=str((candidate / "meeting.json").relative_to(run)),
+                         seed=receipt["seed"], boost=boosts[index % len(boosts)],
+                         actual_overlap=overlap, accepted=overlap["overlap_seconds"] > 0)
+            trials.append(trial)
+            write(folder / f"attempt-{index + 1:02d}.json", trial)
+            print(f"Smoke attempt {index + 1}/{attempts}: "
+                  f"word overlap={overlap['overlap_seconds']:.6f}s; accepted={trial['accepted']}", flush=True)
+            if trial["accepted"]:
+                selected = trial["meeting"]
+                break
+        write(folder / "search.json", dict(trials=trials, selected=selected,
+              maximum_attempts=attempts, selection="first candidate with positive measured word-level overlap",
+              limitation="selection-biased compatibility sample; nominal 20% target is not calibrated"))
+        if selected is None:
+            raise ValueError(f"No measured word-level overlap in {attempts} bounded smoke attempts; inspect smoke/search.json")
+        complete(run, "simulation", dict(meeting=selected, actual_overlap=receipt["actual_overlap"],
+                 attempts=len(trials), search="smoke/search.json"),
+                 [p for p in folder.rglob("*") if p.is_file()])
 
 
 def require_approval(run, approval):

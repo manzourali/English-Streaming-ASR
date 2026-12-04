@@ -6,6 +6,7 @@
   "meeting_seconds": 60,
   "full_mixture_seconds": 14400,
   "smoke_seconds": 20,
+  "smoke_search": {"maximum_attempts": 4, "boost_factors": [1.5, 5.0]},
   "calibration": {"boost_factors": [0.15, 0.5, 1.5, 5.0], "samples_per_factor": 2, "seconds": 20, "max_target_error": 0.08},
   "source": {"minimum_clips": 8, "maximum_clips": 32, "minimum_speakers": 2, "per_speaker": 8, "minimum_votes": 1},
   "acquisition": {"new_bytes_per_command": 268435456, "cache_root": "/kaggle/working/surt-pilot-2/acquisition-cache", "retry_429": 2, "backoff_seconds": 2, "maximum_backoff_seconds": 30, "seconds": 900},

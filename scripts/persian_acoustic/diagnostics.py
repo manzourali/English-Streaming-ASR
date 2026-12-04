@@ -88,7 +88,10 @@ def evaluate(run, icefall, assets, full=False):
         else:
             gate = read(run / "simulation-completed.json")
             verify_seal(run, gate["files"])
-            meetings = [run / "smoke/meeting.json"]
+            selected = (run / gate["meeting"]).resolve()
+            if not selected.is_relative_to((run / "smoke").resolve()):
+                raise ValueError("Selected smoke meeting escapes smoke directory")
+            meetings = [selected]
         # Isolated runtime metadata for the existing loader. Its model args,
         # source audit, package checks and checkpoint hashes remain unchanged.
         loader = run / f"{name}-loader-{time.time_ns()}"

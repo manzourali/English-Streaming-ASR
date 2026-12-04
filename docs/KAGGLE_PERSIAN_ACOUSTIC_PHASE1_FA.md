@@ -339,7 +339,7 @@ SH
 و waveform تطبیق دهید. `alignment/*/aligned.json` زمان واژه و نگاشت اصلی را نگه می‌دارد.
 اختلاف header MP3 و samples رمزگشایی‌شده جدا ثبت می‌شود؛ gate تاریخی مرحلهٔ ۲ بسته نمی‌شود.
 
-## ۵. فقط یک نمونهٔ کوتاه دوگوینده‌ای
+## ۵. انتخاب یک نمونهٔ کوتاه دوگوینده‌ای
 
 ```bash
 %%bash
@@ -349,11 +349,30 @@ bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" 05-smoke \
   python "$PROJECT/scripts/persian_acoustic/run.py" smoke "$RUN"
 ```
 
-خروجی `smoke/input.wav` و `speaker_{1,2}.wav` همراه متن، alignment، activity، source ID،
+حداکثر چهار تلاش ۲۰ثانیه‌ای با seed مشخص و boostهای ۱٫۵ و ۵ اجرا می‌شود؛ با اولین
+نمونهٔ دارای هم‌پوشانی واژه‌ای مثبت متوقف می‌شود. target=20% تضمین هم‌پوشانی نیست.
+این جست‌وجوی محدود برای سازگاری ورودی است؛ کالیبراسیون یا نمونه‌گیری بی‌طرفانه نیست.
+تمام تلاش‌ها در `smoke/attempt-*/` و خلاصهٔ آن‌ها در `smoke/search.json` حفظ می‌شوند.
+اگر هر چهار تلاش هم‌پوشانی صفر داشته باشند، gate رد می‌شود و SURT اجرا نمی‌شود.
+مسیر نمونهٔ منتخب در فیلد `meeting` فایل `simulation-completed.json` ثبت می‌شود؛
+سلول ۶ و بستهٔ بازبینی همان نمونه را استفاده می‌کنند.
+
+خروجی `smoke/attempt-NN/input.wav` و `speaker_{1,2}.wav` همراه متن، alignment، activity، source ID،
 seed و `cuts.jsonl.gz` است. mono/16kHz/FLOAT و -23 LUFS با همان Lhotse LibriCSS اعمال
 می‌شود. یک gain مشترک برای mix و مرجع‌ها حفظ می‌شود. فایل‌های PCM موقت همین فراخوانی
 پس از اعتبارسنجی آزاد می‌شوند و hash/اندازهٔ آن‌ها می‌ماند؛ فایل runهای قبلی یا cache
 حذف نمی‌شود. target=20% ادعای overlap دقیق نیست.
+
+کلیپ‌های MP3 انتخاب‌شده در `acquisition/clips/` هستند؛ فهرست و مسیر دقیق آن‌ها در
+`acquisition/sources.json` است. WAVهای پذیرفته‌شده در `alignment/<source_id>/source.wav`
+و فهرست پذیرش در `alignment/accepted.json` است؛ صرف وجود WAV به معنی پذیرش نیست،
+چون کلیپ ردشده ممکن است پیش از شکست هم‌ترازی به WAV تبدیل شده باشد.
+
+برای رفع شکست قدیمی `Smoke sample has no measured word-level overlap`، تغییرات را
+commit/push کنید و SHA جدید را در سلول ۱ قرار دهید. سلول ۱ یک run تازه می‌سازد؛
+سلول‌های ۲، ۳، ۴ و سپس ۵ را اجرا کنید. cache دانلود، مدل و محیط‌ها حفظ و بازاستفاده
+می‌شوند؛ مرحلهٔ هم‌ترازی در run جدید دوباره اجرا می‌شود. run قدیمی و markerهای آن را
+حذف یا ویرایش نکنید. این تغییر هنوز به اجرای واقعی Kaggle نیاز دارد.
 
 ## ۶. همان مسیر اصلی SURT، بدون تغییر وزن
 

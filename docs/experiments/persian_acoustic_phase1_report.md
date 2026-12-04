@@ -181,3 +181,27 @@ acceptance blockers, not successful experiment results.
   definitions, output structure and a reusable N-speaker adapter example.
 - [Kaggle workflow](../KAGGLE_PERSIAN_ACOUSTIC_PHASE1_FA.md) supplies all execution
   cells, five-gate review, explicit approval schema and restart requirements.
+
+## User-reported Kaggle progress and smoke correction — 2026-12-04
+
+Run `fa-acoustic-20261204T143852-d6ad45`: the user supplied acquisition log
+lines ending in 32 eligible clips / 5 speakers, ready=True, and successful
+completion of acquisition and alignment. These are user-reported observations;
+the complete receipts and audio have not been independently reviewed here.
+
+The subsequent FastMSS smoke command reached the measured-overlap gate and
+failed with zero word-level overlap. No simulation gate or SURT compatibility
+gate passed. The former single seeded 20-second draw was insufficient as a
+reliable smoke-selection policy: a nominal target is not a measured guarantee.
+The correction allows at most four 20-second candidates, seeds base+0 through
+base+3 and alternating boosts 1.5/5.0, stopping at the first positive measured
+word-level overlap. Every candidate and its outcome remain available. This
+selected compatibility sample is biased and does not calibrate a 20% target.
+All-zero outcomes still fail. Inference and the private review bundle consume
+the selected receipt path; four-hour production remains approval-gated.
+
+Recovery requires a new run at the newly pushed commit; old markers, source
+files and shared caches remain intact. Acquisition reuses the bounded cache;
+alignment runs again for the new immutable run. The correction has received
+static syntax/diff inspection only. Regression tests were written, not run;
+real FastMSS/Kaggle verification remains pending.

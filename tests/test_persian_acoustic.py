@@ -1,5 +1,6 @@
 """New contract tests. Kaggle only; fixtures are not real-data smoke evidence."""
 import importlib.util
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import sys
@@ -9,6 +10,50 @@ import pytest
 from streaming_asr.simulation.contracts import normalize_for_alignment, overlap_metrics, validate_words
 
 pytestmark = pytest.mark.skipif(not Path("/kaggle/working").is_dir(), reason="Project execution policy: Kaggle only")
+
+
+@pytest.mark.parametrize("overlaps", [[0, 0.4], [0, 0, 0, 0]])
+def test_smoke_search_is_bounded_and_preserves_zero_overlap_candidates(tmp_path, monkeypatch, overlaps):
+    scripts = Path(__file__).resolve().parents[1] / "scripts/persian_acoustic"
+    spec = importlib.util.spec_from_file_location("pa_smoke_common", scripts / "common.py")
+    common = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(common)
+    monkeypatch.setitem(sys.modules, "common", common)
+    spec = importlib.util.spec_from_file_location("pa_smoke_generate", scripts / "generate.py")
+    generate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generate)
+    config = dict(seed=123, smoke_seconds=20,
+                  smoke_search=dict(maximum_attempts=4, boost_factors=[1.5, 5.0]))
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    monkeypatch.setattr(generate, "stage", lambda *a: nullcontext(True))
+    monkeypatch.setattr(generate, "sources", lambda *a: ([], []))
+    monkeypatch.setattr(generate, "budget", lambda *a: None)
+    calls, completed = [], []
+
+    def fake_simulate(cuts, rows, destination, **kwargs):
+        destination.mkdir()
+        receipt = dict(seed=kwargs["seed"], actual_overlap=dict(overlap_seconds=overlaps[len(calls)]))
+        calls.append(kwargs)
+        common.write(destination / "meeting.json", receipt)
+        return receipt
+
+    monkeypatch.setattr(generate, "simulate", fake_simulate)
+    monkeypatch.setattr(generate, "complete", lambda *a: completed.append(a))
+    if any(overlaps):
+        generate.smoke(tmp_path)
+        assert len(completed) == 1
+        assert completed[0][2]["meeting"] == "smoke/attempt-02/meeting.json"
+        assert tmp_path / "smoke/attempt-01/meeting.json" in completed[0][3]
+    else:
+        with pytest.raises(ValueError, match="4 bounded smoke attempts"):
+            generate.smoke(tmp_path)
+        assert completed == []
+    search = common.read(tmp_path / "smoke/search.json")
+    assert len(calls) == len(overlaps)
+    assert [c["seed"] for c in calls] == list(range(123, 123 + len(overlaps)))
+    assert [c["boost_overlap_factor"] for c in calls] == [1.5, 5.0, 1.5, 5.0][:len(overlaps)]
+    assert search["trials"][0]["accepted"] is False
+    assert all((tmp_path / t["meeting"]).exists() for t in search["trials"])
 
 
 def test_normalization_keeps_original_spans_and_zwnj_word_identity():

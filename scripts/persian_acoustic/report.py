@@ -63,6 +63,15 @@ def bundle(run):
         files.extend((run / "inference").glob("meeting-*.json"))
     if (run / "smoke").is_dir():
         files.extend(p for p in (run / "smoke").glob("*") if p.is_file())
+        if (run / "simulation-completed.json").exists():
+            gate = read(run / "simulation-completed.json")
+            verify_seal(run, gate["files"])
+            selected = (run / gate["meeting"]).resolve()
+            if not selected.is_relative_to((run / "smoke").resolve()):
+                raise ValueError("Selected smoke meeting escapes smoke directory")
+            # Include only the selected audio, plus all small trial summaries.
+            if selected.parent != run / "smoke":
+                files.extend(p for p in selected.parent.glob("*") if p.is_file())
     if sum(p.stat().st_size for p in files) > 32 * 1024**2:
         raise ValueError("Private review bundle exceeds 32MiB cap")
     target = run / f"review-PRIVATE-{time.time_ns()}.zip"
