@@ -518,9 +518,30 @@ smoke با ۸ تا ۳۲ کلیپ، آزمایش تنوع مقیاس آموزش �
 %%bash
 set -euo pipefail
 source /kaggle/working/persian-acoustic-phase1/project/scripts/persian_acoustic/env.sh
-bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" contract-tests \
-  python -m pytest -q "$PROJECT/tests/test_persian_acoustic.py"
+bash "$PROJECT/scripts/surt_libricss_eval/cell.sh" contract-tests bash <<'SH'
+set -euo pipefail
+mkdir -p "$ACOUSTIC/test-tools"
+TEST_TOOLS=$(mktemp -d "$ACOUSTIC/test-tools/pytest-9.0.3-XXXXXX")
+python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: \
+  --target "$TEST_TOOLS" \
+  pytest==9.0.3 pluggy==1.6.0 iniconfig==2.1.0 packaging==24.2 pygments==2.19.2
+export PYTHONPATH="$TEST_TOOLS:$PYTHONPATH"
+export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+TEST_RESULT="$RUN/contract-tests-$(date -u +%Y%m%dT%H%M%S)-$$.xml"
+python -m pytest -q -p no:cacheprovider --color=no \
+  --junitxml="$TEST_RESULT" "$PROJECT/tests/test_persian_acoustic.py"
+SH
 ```
+
+
+`pytest` در محیط تولید SURT نصب نمی‌شود. سلول بالا ابزارهای تست با نسخهٔ ثابت را
+در پوشه‌ای تازه خارج از پروژه نصب و فقط در subprocess تست به PYTHONPATH اضافه
+می‌کند؛ نصب `--no-deps --target` است و بسته‌های محیط پایه تغییر نمی‌کنند. pluginهای
+خودکار غیرفعال و cache پروژه خاموش است. نتیجهٔ JUnit در فایل XML یکتای run می‌ماند؛
+آن را همراه خلاصهٔ pytest ارسال کنید، چون bundle فعلی فایل XML را شامل نمی‌شود.
+رفع خطای `No module named pytest` در run تکمیل‌شده فقط به جایگزینی همین سلول
+در Kaggle نیاز دارد؛ پروژه/SHA/markerها را تغییر ندهید و bootstrap یا تولید را
+دوباره اجرا نکنید. نصب و تست این اصلاح محلی اجرا نشده و نیازمند Kaggle است.
 
 این تست‌ها قرارداد متن/زمان/approval را می‌سنجند؛ موفقیتشان جایگزین دریافت واقعی،
 forced alignment واقعی، FastMSS واقعی یا inference واقعی نیست.
