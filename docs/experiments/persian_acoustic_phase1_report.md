@@ -278,3 +278,17 @@ If the extended grid still fails, stop and inspect the preserved report rather
 than relabelling low overlap or relaxing tolerance. Recovery guards and reuse
 regression tests were written, not run; static source/notebook/Bash/JSON and
 whitespace inspection passed. Kaggle verification remains required.
+
+## Metadata diagnosis of the second failure
+
+The user's metadata bundle `calibration-metadata-1796405020777240733` reveals
+37.38% and 21.40% in individual strong-profile candidates, rather than a universal
+29% ceiling. Unequal turn durations produce strongly unequal speaker activity
+in the second candidate. See the [detailed diagnosis and pipeline interpretation](persian_acoustic_calibration_diagnosis_2026-12-04.md).
+The subsequent correction adds word-boundary source fragments and prepared-only
+inheritance. Original source waveforms, word alignment, acceptance tolerance,
+seeds, 12 profiles and SURT assets remain unchanged. Smoke, inference and all
+calibration profiles must be regenerated for the changed simulation inputs;
+acquisition/alignment can be inherited after their preparation functions and
+artifact seals verify. This correction has static inspection only, not a
+successful Kaggle calibration result.

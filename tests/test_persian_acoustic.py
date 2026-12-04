@@ -9,8 +9,29 @@ import sys
 import pytest
 
 from streaming_asr.simulation.contracts import normalize_for_alignment, overlap_metrics, validate_words
+from streaming_asr.simulation.segments import word_segment_plan
 
 pytestmark = pytest.mark.skipif(not Path("/kaggle/working").is_dir(), reason="Project execution policy: Kaggle only")
+
+
+def test_word_segments_preserve_order_all_words_and_internal_pauses():
+    words = [dict(word=str(i), start=s, end=e) for i, (s, e) in enumerate(
+        [(.2, .5), (.6, .9), (1., 1.3), (1.4, 1.7)])]
+    original = deepcopy(words)
+    plan = word_segment_plan(words, 2, 1.5, .05)
+    assert [(p["first_word"], p["stop_word"]) for p in plan] == [(0, 3), (3, 4)]
+    assert [i for p in plan for i in range(p["first_word"], p["stop_word"])] == list(range(4))
+    for view in plan:
+        assert view["start"] <= words[view["first_word"]]["start"]
+        assert view["end"] >= words[view["stop_word"] - 1]["end"]
+        assert view["end"] - view["start"] <= 1.5 + 1 / 16000
+    assert words == original
+
+
+def test_long_single_word_is_not_cut_to_force_turn_duration():
+    plan = word_segment_plan([dict(word="long", start=.3, end=2.4)], 3, 1.5, .05)
+    assert len(plan) == 1 and plan[0]["exceeds_target"]
+    assert plan[0]["start"] <= .3 and plan[0]["end"] >= 2.4
 
 
 def test_calibration_recovery_only_allows_append_and_preserves_input_configs(monkeypatch):
@@ -44,6 +65,15 @@ def test_calibration_recovery_only_allows_append_and_preserves_input_configs(mon
     for changed in cases:
         with pytest.raises(ValueError, match="only appending"):
             module.calibration_extension(parent, changed)
+    segmented = deepcopy(parent)
+    segmented["generation"]["maximum_segment_seconds"] = 1.5
+    module.prepared_extension(parent, segmented)
+    with pytest.raises(ValueError, match="only appending"):
+        module.calibration_extension(parent, segmented)
+    changed = deepcopy(segmented)
+    changed["calibration"]["max_target_error"] = .2
+    with pytest.raises(ValueError, match="only changing word segmentation"):
+        module.prepared_extension(parent, changed)
 
 
 @pytest.mark.parametrize("tamper", [False, True])

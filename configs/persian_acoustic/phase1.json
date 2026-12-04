@@ -7,7 +7,7 @@
   "full_mixture_seconds": 14400,
   "smoke_seconds": 20,
   "smoke_search": {"maximum_attempts": 4, "boost_factors": [1.5, 5.0]},
-  "generation": {"speech_padding_seconds": 0.05, "source_view": "aligned first-to-last word plus padding; original waveforms and internal gaps retained"},
+  "generation": {"speech_padding_seconds": 0.05, "source_view": "aligned first-to-last word plus padding; original waveforms and internal gaps retained", "maximum_segment_seconds": 1.5},
   "calibration": {
     "seconds": 60, "samples_per_factor": 2, "max_target_error": 0.08,
     "profiles": [

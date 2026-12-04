@@ -88,7 +88,7 @@ def review(run):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("command", choices=["init", "audit", "acquire", "align", "smoke", "infer", "review",
-                                        "calibrate", "full", "evaluate-full", "report", "bundle", "inherit-calibration"])
+                                        "calibrate", "full", "evaluate-full", "report", "bundle", "inherit-calibration", "inherit-prepared"])
     p.add_argument("run", type=Path)
     p.add_argument("--model-dir", type=Path)
     p.add_argument("--icefall", type=Path)
@@ -99,13 +99,14 @@ def main():
     run = args.run.resolve()
     if args.command == "init":
         init(run)
-    elif args.command == "inherit-calibration":
+    elif args.command in ("inherit-calibration", "inherit-prepared"):
         if args.parent_run is None or args.approval is None:
-            p.error("inherit-calibration requires --parent-run and that parent's --approval")
+            p.error("inheritance requires --parent-run and that parent's --approval")
         from inherit import inherit_calibration
-        inherit_calibration(run, args.parent_run, args.approval)
+        inherit_calibration(run, args.parent_run, args.approval, prepared_only=args.command == "inherit-prepared")
         preflight(run)
-        review(run)
+        if args.command == "inherit-calibration":
+            review(run)
     elif args.command == "audit":
         preflight(run)
     elif args.command == "acquire":

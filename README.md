@@ -151,6 +151,9 @@ larger dataset independently of this phase:
 from streaming_asr.simulation.fastmss import source_cutset, simulate
 
 cuts = source_cutset(aligned_records, speech_padding_seconds=0.05)
+# Optional duration-comparable turns, preserving complete words:
+# from streaming_asr.simulation.segments import segmented_cutset
+# cuts = segmented_cutset(aligned_records, maximum_seconds=1.5, padding_seconds=0.05)
 receipt = simulate(
     cuts, aligned_records, new_meeting_directory,
     seed=12345, duration=60, target_overlap=0.2,
@@ -170,6 +173,16 @@ boost factors do not guarantee overlap percentages. Primary overlap is the
 union of aligned word intervals per speaker: `D2/T` over the mixture timeline,
 `D2/A` relative to total speaker activity, and `2*D2/A` for overlapping
 speaker-seconds in two-speaker meetings. Utterance-extent overlap is also recorded.
+
+Phase 1 additionally uses word-boundary fragments with a 1.5-second target to
+reduce turn-duration imbalance between source speakers. Every source word
+belongs to exactly one candidate fragment; a long single word is never cut to
+enforce that target. Internal timing remains unchanged. Receipts retain parent
+source IDs, fragment IDs, source offsets, fragment text and per-speaker pool
+duration statistics. Fragment sampling changes the original-clip distribution
+and does not demonstrate natural conversation dynamics. Acquisition/alignment
+can be inherited into a fresh segmentation run with `inherit-prepared`, but
+smoke, SURT compatibility and calibration must be checked again.
 
 Each meeting contains `input.wav`, both `speaker_N.wav` references and transcripts,
 `cuts.jsonl.gz`, raw FastMSS integrity receipts and `meeting.json` with source placements,

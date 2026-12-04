@@ -1,8 +1,10 @@
-"""Append-only calibration recovery with sealed prerequisite reuse."""
+"""Sealed recovery for calibration extension or generation-only segmentation."""
 from pathlib import Path
 from copy import deepcopy
 import hashlib
+import ast
 import json
+import math
 import shutil
 import subprocess
 
@@ -21,11 +23,23 @@ def calibration_extension(parent_config, child_config):
     return prior_profiles, prior_cal
 
 
-def inherit_calibration(run, parent, approval):
+def prepared_extension(parent_config, child_config):
+    old, new = deepcopy(parent_config), deepcopy(child_config)
+    old_generation, new_generation = old.pop("generation"), new.pop("generation")
+    maximum = new_generation.pop("maximum_segment_seconds", None)
+    old_generation.pop("maximum_segment_seconds", None)
+    if (old != new or old_generation != new_generation or maximum is None
+            or not math.isfinite(maximum) or not 0 < maximum <= 12):
+        raise ValueError("Prepared recovery permits only changing word segmentation; all other config must match")
+
+
+def inherit_calibration(run, parent, approval, prepared_only=False):
     """Use an initialized fresh run; never mutate the failed parent run.
 
-    Only calibration profiles may be appended. Prerequisite implementations,
-    source views, seeds, pins and all other configuration must be unchanged.
+    Default mode permits only appending calibration profiles and inherits all
+    four technical prerequisite stages. Prepared-only mode permits changing
+    segmentation, inherits acquisition/alignment only, and checks their adapter
+    helper functions against the parent source. Smoke/inference must rerun.
     Approval stays attached to the parent; the child needs its own review hash.
     """
     parent, run = Path(parent).resolve(), Path(run).resolve()
@@ -49,13 +63,19 @@ def inherit_calibration(run, parent, approval):
             raise ValueError("Recovery is only for calibration failure before production")
         verify_seal(parent, gate["files"])
         old, new = read(parent / "config.json"), read(run / "config.json")
-        prior_profiles, prior_cal = calibration_extension(old, new)
+        if prepared_only:
+            prepared_extension(old, new)
+            prior_profiles, prior_cal = [], {}
+        else:
+            prior_profiles, prior_cal = calibration_extension(old, new)
         # These changes implement recovery/configuration only. Any change in
         # preprocessing, simulator, alignment, diagnostics or protected runtime
         # invalidates reuse and requires the normal prerequisite stages.
         allowed = {"README.md", "configs/persian_acoustic/phase1.json",
                    "scripts/persian_acoustic/generate.py", "scripts/persian_acoustic/run.py",
                    "scripts/persian_acoustic/inherit.py", "tests/test_persian_acoustic.py"}
+        if prepared_only:
+            allowed.update({"src/streaming_asr/simulation/segments.py", "src/streaming_asr/simulation/fastmss.py"})
         previous = read(parent / "implementation-lock.json")
         commit = read(parent / "audit.json")["repository"]["commit"]
         original_config = subprocess.check_output([
@@ -64,17 +84,31 @@ def inherit_calibration(run, parent, approval):
                 or json.loads(original_config) != read(parent / "config.json")):
             raise ValueError("Parent configuration differs from its sealed implementation snapshot")
         current = implementation_files()
+        if prepared_only:
+            adapter = "src/streaming_asr/simulation/fastmss.py"
+            original_adapter = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{commit}:{adapter}"])
+            if hashlib.sha256(original_adapter).hexdigest() != previous[adapter]:
+                raise ValueError("Parent adapter does not match its sealed source snapshot")
+            def prerequisite_functions(source):
+                tree = ast.parse(source)
+                return {n.name: ast.dump(n, include_attributes=False) for n in tree.body
+                        if isinstance(n, ast.FunctionDef) and n.name in {"sha256", "validate_audio", "source_cutset"}}
+            before = prerequisite_functions(original_adapter)
+            after = prerequisite_functions((ROOT / adapter).read_text())
+            if len(before) != 3 or before != after:
+                raise ValueError("Source preparation contract changed; cannot inherit alignment")
         changed = {p for p in set(previous) | set(current) if previous.get(p) != current.get(p)}
         if changed - allowed:
             raise ValueError("Prerequisite implementation changed; inheritance rejected: " + ", ".join(sorted(changed - allowed)))
         if not (parent / "calibration/report.json").is_file():
             raise ValueError("Parent calibration report missing")
         report = read(parent / "calibration/report.json")
-        if report["acceptable"] or len(report["trials"]) != len(prior_profiles):
+        if report["acceptable"] or (not prepared_only and len(report["trials"]) != len(prior_profiles)):
             raise ValueError("Recovery requires all original trials from failed calibration")
         paths = set()
         stages = {}
-        for name in ("acquisition", "alignment", "simulation", "inference"):
+        names = ("acquisition", "alignment") if prepared_only else ("acquisition", "alignment", "simulation", "inference")
+        for name in names:
             receipt = read(parent / f"{name}-completed.json")
             if receipt["status"] != "passed":
                 raise ValueError("Parent prerequisite did not pass")
@@ -122,8 +156,9 @@ def inherit_calibration(run, parent, approval):
                      parent_approval_sha256=sha256(approval),
                      files=seal(run, [run / p for p in trial_files]),
                      note="Prerequisite receipts inherited; audit reruns; no new API/audio/model execution; old absolute source references remain in preserved parent")
-        write(run / "calibration-reuse.json", reuse)
-        complete(run, "inheritance", dict(parent=str(parent), reused_profiles=len(prior_profiles)),
-                 [run / p for p in paths] + [run / "calibration-reuse.json", run / "parent-approval.json",
+        write(run / ("prepared-reuse.json" if prepared_only else "calibration-reuse.json"), reuse)
+        complete(run, "inheritance", dict(parent=str(parent), reused_profiles=len(prior_profiles),
+                 mode="prepared-only" if prepared_only else "append-calibration"),
+                 [run / p for p in paths] + [run / ("prepared-reuse.json" if prepared_only else "calibration-reuse.json"), run / "parent-approval.json",
                   run / "parent-five-gates.json", run / "parent-calibration-report.json"])
-        print(f"Inherited four prerequisite gates and {len(prior_profiles)} calibration profiles; fresh audit/review required")
+        print(f"Inherited {len(stages)} prerequisite gates and {len(prior_profiles)} calibration profiles; fresh audit/review required")

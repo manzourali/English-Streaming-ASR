@@ -161,8 +161,9 @@ def simulate(cuts, source_records, destination, *, seed, duration, target_overla
     audio_info = validate_audio(mix_path)
     total = audio_info["duration"]
     source_lookup = {r["source_id"]: r for r in source_records}
+    source_cuts = {c.id: c for c in cuts}
     source_views = {c.id: dict(start=c.start, duration=c.duration) for c in cuts}
-    activity, spans, references, source_usage = defaultdict(list), [], {}, Counter()
+    activity, spans, references, source_usage, fragment_usage = defaultdict(list), [], {}, Counter(), Counter()
     actual_speakers = sorted({s.speaker for s in supervisions})
     if len(actual_speakers) != speakers:
         raise ValueError("Simulator did not use exactly the requested speakers")
@@ -177,9 +178,12 @@ def simulate(cuts, source_records, destination, *, seed, duration, target_overla
         references[speaker] = dict(path=str(reference), **validate_audio(reference))
     transcripts = defaultdict(list)
     for supervision in sorted(supervisions, key=lambda s: (s.start, s.id)):
-        source_id = supervision.custom["original_cut_id"]
+        source_cut_id = supervision.custom["original_cut_id"]
+        source_supervision = source_cuts[source_cut_id].supervisions[0]
+        source_id = source_supervision.custom["source_id"]
         source = source_lookup[source_id]
         source_usage[source_id] += 1
+        fragment_usage[source_cut_id] += 1
         words = [dict(word=w.symbol, start=w.start, end=w.start + w.duration, score=w.score)
                  for w in supervision.alignment["word"]]
         validate_words(words, supervision.text, total)
@@ -187,17 +191,19 @@ def simulate(cuts, source_records, destination, *, seed, duration, target_overla
                w["end"] > supervision.end + 1e-5 for w in words):
             raise ValueError("Meeting word timestamps exceed source placement")
         activity[supervision.speaker].extend((w["start"], w["end"]) for w in words)
-        transcripts[supervision.speaker].append(source["alignment"]["text"]["original"])
+        original_text = source_supervision.custom["original_text"]
+        transcripts[supervision.speaker].append(original_text)
         spans.append(dict(speaker=supervision.speaker, start=supervision.start,
-                          end=supervision.end, source_id=source_id,
-                          source_view=source_views[source_id],
-                          original=source["alignment"]["text"]["original"],
+                          end=supervision.end, source_id=source_id, source_cut_id=source_cut_id,
+                          source_view=source_views[source_cut_id],
+                          original=original_text,
                           normalized=supervision.text, words=words,
                           simulation=supervision.custom))
         # Upstream retains only original_cut_id. Restore reproducible source
         # metadata on the final Lhotse output without changing FastMSS itself.
         supervision.custom.update(source_reference=source,
-                                   source_view=source_views[source_id],
+                                   source_view=source_views[source_cut_id],
+                                   source_segment=source_supervision.custom.get("source_segment"),
                                    simulation_seed=seed, target_overlap=target_overlap)
     for index, speaker in enumerate(actual_speakers):
         (destination / f"speaker_{index + 1}.txt").write_text("\n".join(transcripts[speaker]) + "\n")
@@ -216,6 +222,11 @@ def simulate(cuts, source_records, destination, *, seed, duration, target_overla
                    augmentation_assets=augmentation_assets, rir_groups=rirs, noise_files=noise_files,
                    config=OmegaConf.to_container(cfg), audio=dict(path=str(mix_path), **audio_info),
                    references=references, placements=spans, source_usage=dict(source_usage),
+                   source_fragment_usage=dict(fragment_usage),
+                   source_pool={s: dict(views=len(cs), mean_view_seconds=sum(c.duration for c in cs) / len(cs),
+                                        minimum_view_seconds=min(c.duration for c in cs),
+                                        maximum_view_seconds=max(c.duration for c in cs)) for s, cs in by_speaker.items()},
+                   source_sampling="uniform source views per selected speaker; segmented mode is not uniform original-clip sampling",
                    common_loudness_gain=gain, loudness_lufs=-23.0,
                    timestamp_quantization="source placements snapped to actual floor(offset*16000) samples; word times shifted by identical amount",
                    source_reuse_allowed=True, source_duration_is_not_mixture_duration=True,

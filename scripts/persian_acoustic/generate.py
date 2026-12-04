@@ -14,6 +14,10 @@ def sources(run):
     verify_seal(run, gate["files"])
     rows = read(run / "alignment/accepted.json")
     cfg = read(run / "config.json")
+    if cfg["generation"].get("maximum_segment_seconds") is not None:
+        from streaming_asr.simulation.segments import segmented_cutset
+        return rows, segmented_cutset(rows, cfg["generation"]["maximum_segment_seconds"],
+                                      cfg["generation"]["speech_padding_seconds"])
     return rows, source_cutset(rows, speech_padding_seconds=cfg["generation"]["speech_padding_seconds"])
 
 
