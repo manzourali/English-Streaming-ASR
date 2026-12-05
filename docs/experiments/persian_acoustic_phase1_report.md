@@ -327,3 +327,18 @@ Gain-policy and production-prefix integrity regression tests were written, not
 run. Only static syntax/source/config/notebook/Bash/diff inspection was performed.
 Successful execution of this recovery, final four-hour generation and full
 inference are still pending Kaggle evidence.
+
+## Final Kaggle evidence reviewed — 2026-12-04
+
+The subsequent completed run `fa-acoustic-20261204T182016-9ef778` produced
+240 meetings / 14402.3319375 seconds. Measured overlap levels were 11.6749%,
+21.9459%, 28.4310% and 39.6490%, all within tolerance. The ordered full-inference
+list covers exactly the same 240 meetings, with zero reported numerical failures
+and identical model-state hashes before/after. The supplied JUnit XML records
+30 passed, zero failed/errors/skipped. All 59 locked implementation files match
+local source; 29 distinct present stage-referenced artifacts match their hashes.
+The bounded engineering objective is successful; Persian recognition, waveform
+separation, unique four-hour speech and live four-hour streaming are not established.
+See the [final review, integrity limits and conclusions](persian_acoustic_phase1_final_review_2026-12-04.md).
+Earlier pending/failed entries above remain the chronological implementation
+record and are superseded for final observed status by this review.
