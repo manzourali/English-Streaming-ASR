@@ -1,0 +1,35 @@
+dataset:
+  id: cmu5xazgy00finq074vaqo1b3
+  name: Common Voice Scripted Speech 27.0 - Persian
+  release: cv-corpus-27.0-2026-09-11
+  locale: fa
+  filename: common-voice-scripted-speech-27-0-persia-9d86e98b.tar.gz
+  archive_bytes: 11236660956
+  archive_sha256: f71fd362846433376b529d3f2ce4258a4075d9da8fe2b0f4b12465c12672a65d
+  member: train.tsv
+  member_bytes: 9403215
+  member_sha256: 7f407475c4cea0da7ba73dc87611d6efb9f57f2beb9f271d08f0797fd8c2b9bb
+  expected_records: 30411
+  transcript_column: sentence
+acquisition:
+  range_bytes: 262144
+  max_reserved_bytes: 16777216
+  max_expanded_bytes: 134217728
+  wall_seconds: 900
+normalization:
+  keep_mixed_script: true
+trainer:
+  model_type: bpe
+  vocab_size: 500
+  character_coverage: 0.9995
+  input_sentence_size: 0
+  shuffle_input_sentence: false
+  num_threads: 1
+  normalization_rule_name: identity
+  hard_vocab_limit: true
+  user_defined_symbols: [<blk>, <sos/eos>]
+  unk_id: 2
+  bos_id: -1
+  eos_id: -1
+  pad_id: -1
+  max_sentence_length: 16384
