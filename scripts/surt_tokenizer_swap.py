@@ -87,12 +87,25 @@ def read_tokenizers(persian, english, cfg):
 
 def freeze_audio(scope, source, cfg):
     """Resolve relative files from the original seal so copied inputs can be mounted read-only."""
+    phase1 = Path("/kaggle/working/persian-acoustic-phase1/runs") / cfg["phase1_run"]
     if scope == "smoke":
         smoke = cfg["smoke"]
-        path = source / smoke["relative_wav"] if source.is_dir() else source
+        location = source or phase1
+        path = location / smoke["relative_wav"] if location.is_dir() else location
+        if source is None and not path.is_file():
+            candidates = sorted(Path("/kaggle/input").rglob(Path(smoke["relative_wav"]).name))
+            path = next((candidate for candidate in candidates if candidate.is_file()
+                         and candidate.stat().st_size == smoke["bytes"]
+                         and sha256(candidate) == smoke["sha256"]), None)
+            if path is None:
+                raise ValueError(
+                    "Phase 1 smoke WAV missing. Attach the private input.wav in Kaggle Add Input "
+                    "or set AUDIO_SOURCE to its exact mounted path."
+                )
         verify_file(path, smoke["sha256"])
         return [dict(id="smoke", path=str(path.resolve()), **smoke)]
 
+    source = source or phase1
     receipt = source / "production-completed.json"
     verify_file(receipt, cfg["production"]["receipt_sha256"])
     production = read(receipt)
@@ -331,8 +344,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     compare = commands.add_parser("compare")
-    for option in ("run", "audio-source", "persian-tokenizer", "icefall", "english-assets"):
+    for option in ("run", "persian-tokenizer", "icefall", "english-assets"):
         compare.add_argument(f"--{option}", type=Path, required=True)
+    compare.add_argument("--audio-source", type=Path, help="Override discovery of the original Phase 1 input")
     compare.add_argument("--scope", choices=("smoke", "full"), required=True)
     compare.add_argument("--repeat", action="store_true", help="Compare three independent smoke forwards")
     package = commands.add_parser("archive")
