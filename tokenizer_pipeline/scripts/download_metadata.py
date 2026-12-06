@@ -1,4 +1,5 @@
 """Acquire the complete official CV27 Persian train.tsv from a bounded prefix."""
+import argparse
 import csv
 import gzip
 import hashlib
@@ -10,13 +11,13 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 import requests
 
 from common import (
-    RECEIPT, TRANSCRIPTS, PipelineError, config, parse_args, read_json,
+    DEFAULT_OUTPUT, RECEIPT, TRANSCRIPTS, PipelineError, config, read_json,
     sha256, stage, write_json, write_text,
 )
 
@@ -44,11 +45,25 @@ def kaggle_key():
             f"Enable the Kaggle Secret {SECRET_NAME} for this private notebook "
             "and check that the notebook has Internet access."
         ) from None
+    return clean_key(key, f"Kaggle Secret {SECRET_NAME}")
+
+
+def clean_key(key, source):
     if isinstance(key, str):
         key = key.replace("\u200d", "").strip()
     if not key or not isinstance(key, str) or any(not 33 <= ord(char) <= 126 for char in key):
-        raise PipelineError(f"Kaggle Secret {SECRET_NAME} is empty or invalid.")
+        raise PipelineError(f"{source} is empty or invalid.")
     return key
+
+
+def local_key(path):
+    try:
+        name, separator, key = path.read_text(encoding="utf-8").strip().partition("=")
+    except (OSError, UnicodeError):
+        raise PipelineError("Cannot read the private local config. Use configs/.env with MDC_API_KEY set.") from None
+    if separator != "=" or name != "MDC_API_KEY":
+        raise PipelineError("Private local config must contain a single MDC_API_KEY assignment.")
+    return clean_key(key, "MDC_API_KEY in the local config")
 
 
 def request(session, method, url, label, consume, *, log, headers=None, reserve=None):
@@ -238,7 +253,7 @@ def extract_sentences(data, dataset):
     return headers, rows
 
 
-def acquire(out, log):
+def acquire(out, log, *, local_config=None):
     cfg = config()
     dataset = cfg["dataset"]
     if (out / TRANSCRIPTS).exists():
@@ -250,7 +265,8 @@ def acquire(out, log):
             log.info("Reusing verified text-only acquisition checkpoint.")
             return saved["records"]
         raise PipelineError("Text checkpoint or receipt differs from its pin; preserve the attempt and investigate.")
-    status = {"dataset": dataset, "status": "failed", "step": "kaggle_secret", "records": 0,
+    status = {"dataset": dataset, "status": "failed",
+              "step": "local_config" if local_config is not None else "kaggle_secret", "records": 0,
               "limits": cfg["acquisition"], "requests_version": requests.__version__}
     commit_file = out / ".work/project-commit.txt"
     if commit_file.is_file():
@@ -258,6 +274,12 @@ def acquire(out, log):
         if not re.fullmatch(r"[0-9a-f]{40}", commit):
             raise PipelineError("Missing pinned project revision in the run provenance.")
         status["project_commit"] = commit
+    snapshot_file = out / ".work/source-snapshot-sha256.txt"
+    if snapshot_file.is_file():
+        snapshot = snapshot_file.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", snapshot):
+            raise PipelineError("Invalid source snapshot hash in the run provenance.")
+        status["source_snapshot_sha256"] = snapshot
 
     def expire(_signum, _frame):
         raise PipelineError("Acquisition time limit reached; no full archive was read.")
@@ -265,7 +287,7 @@ def acquire(out, log):
     previous_handler = signal.signal(signal.SIGALRM, expire)
     signal.alarm(cfg["acquisition"]["wall_seconds"])
     try:
-        key = kaggle_key()
+        key = local_key(local_config) if local_config is not None else kaggle_key()
         with requests.Session() as session:
             session.trust_env = False
             endpoint = f"{BASE}/datasets/{dataset['id']}"
@@ -330,8 +352,12 @@ def acquire(out, log):
 
 
 def main(argv=None):
-    out = parse_args(__doc__, argv)
-    return stage(out, "download_metadata", lambda log: acquire(out, log))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--local-config", type=Path)
+    args = parser.parse_args(argv)
+    out = args.out.resolve()
+    return stage(out, "download_metadata", lambda log: acquire(out, log, local_config=args.local_config))
 
 
 if __name__ == "__main__":

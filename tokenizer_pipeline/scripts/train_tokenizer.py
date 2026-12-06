@@ -12,9 +12,10 @@ from common import (
 
 ICEFALL_RECIPE = ("https://github.com/k2-fsa/icefall/blob/f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1/"
                   "egs/librispeech/ASR/local/train_bpe_model.py")
+PERSIAN_ORTHOGRAPHY = "\u200c۰۱۲۳۴۵۶۷۸۹"
 PRESERVE_IF_OBSERVED = (
-    "\u200cآءأإؤئۀ\u064b\u064c\u064d\u064e\u064f\u0650\u0651\u0652\u0653\u0654\u0655"
-    "،؛؟«»٫٬.,;!?۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩0123456789"
+    "آءأإؤئۀ\u064b\u064c\u064d\u064e\u064f\u0650\u0651\u0652\u0653\u0654\u0655"
+    "،؛؟«»٫٬.,;!?٠١٢٣٤٥٦٧٨٩0123456789"
 )
 
 
@@ -28,7 +29,12 @@ def train(out, log):
     settings = dict(cfg["trainer"])
     text = (out / CORPUS).read_text(encoding="utf-8", errors="strict")
     observed = set(text)
-    settings["required_chars"] = "".join(c for c in ALPHABET + PRESERVE_IF_OBSERVED if c in observed)
+    mandatory = ALPHABET + PERSIAN_ORTHOGRAPHY
+    settings["user_defined_symbols"] = [
+        *settings["user_defined_symbols"], *(char for char in mandatory if char not in observed),
+    ]
+    settings["required_chars"] = "".join(
+        char for char in mandatory + PRESERVE_IF_OBSERVED if char in observed)
     sentences = text.rstrip("\n").split("\n")
     if len(sentences) != manifest["counts"]["normalized_unique_records"]:
         raise PipelineError("The corpus line count differs from the normalization manifest.")

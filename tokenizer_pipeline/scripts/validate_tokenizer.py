@@ -12,7 +12,7 @@ from common import (
     PipelineError, config, read_json, sha256, stage, write_json, write_text,
 )
 from normalize_transcripts import ZWNJ, normalize_text, script_bucket
-from train_tokenizer import ICEFALL_RECIPE
+from train_tokenizer import ICEFALL_RECIPE, PERSIAN_ORTHOGRAPHY
 
 
 EXAMPLES = {
@@ -81,7 +81,9 @@ def analyze_vocabulary(sp, model):
             reasons.append("other_script_letters")
         if any(unicodedata.category(c).startswith("C") and c != ZWNJ for c in piece):
             reasons.append("control_or_format")
-        if proto.type != pb.ModelProto.SentencePiece.NORMAL:
+        reserved_character = (piece in ALPHABET + PERSIAN_ORTHOGRAPHY
+                              and proto.type == pb.ModelProto.SentencePiece.USER_DEFINED)
+        if proto.type != pb.ModelProto.SentencePiece.NORMAL and not reserved_character:
             reasons.append("unexpected_piece_type")
         if reasons:
             suspicious.append({"piece": piece, "id": index, "reasons": reasons})
@@ -100,7 +102,6 @@ def check_examples(sp):
         permitted = {
             "mixed_technical": {"latin_letters"},
             "unseen_word": {"combining_marks"},
-            "numbers": {"numbers"},
         }.get(label, set())
         unexpected = [surface for surface in unknown if not surface or
                       any(script_bucket(c) not in permitted for c in surface)]
@@ -163,6 +164,9 @@ def validate(out, log, *, write_reports=True):
         ids = sp.encode(char, out_type=int)
         alphabet[char] = {"ids": ids, "covered": bool(ids) and sp.unk_id() not in ids and sp.decode(ids) == char}
     uncovered = [char for char, coverage in alphabet.items() if not coverage["covered"]]
+    orthography = {char: sp.encode(char, out_type=int) for char in PERSIAN_ORTHOGRAPHY}
+    uncovered_orthography = [char for char, ids in orthography.items()
+                             if not ids or sp.unk_id() in ids or sp.decode(ids) != char]
     examples = check_examples(sp)
     coverage = corpus_coverage(out / CORPUS, sp)
     warnings = [f"{label}: {case['unknown_count']} encoded UNK"
@@ -170,7 +174,8 @@ def validate(out, log, *, write_reports=True):
     if vocabulary["suspicious_piece_count"]:
         warnings.append(f"{vocabulary['suspicious_piece_count']} suspicious pieces were reported")
     report = {
-        "passed": (checks["passed"] and not uncovered and all(case["passed"] for case in examples.values())
+        "passed": (checks["passed"] and not uncovered and not uncovered_orthography
+                   and all(case["passed"] for case in examples.values())
                    and all(integrity.values())),
         "dataset": settings["dataset"], "counts": manifest["counts"],
         "retrieval_status": manifest["retrieval"]["status"],
@@ -178,6 +183,7 @@ def validate(out, log, *, write_reports=True):
         "vocab_size": sp.get_piece_size(), "special_ids": checks["special_ids"],
         "model_sha256": sha256(out / MODEL),
         "alphabet_covered": len(alphabet) - len(uncovered), "alphabet_total": len(alphabet),
+        "persian_orthography_covered": not uncovered_orthography,
         "uncovered": uncovered, "examples_passed": sum(case["passed"] for case in examples.values()),
         "examples_round_tripped": sum(case["round_trip"] for case in examples.values()),
         "examples_total": len(examples), "icefall_compatible": checks["passed"],
@@ -186,7 +192,9 @@ def validate(out, log, *, write_reports=True):
         "warnings": warnings,
     }
     if write_reports:
-        save_reports(out, report, settings, manifest, checks, vocabulary, alphabet, uncovered, examples, warnings)
+        save_reports(out, report, settings, manifest, checks, vocabulary,
+                     {"alphabet": alphabet, "uncovered": uncovered, "orthography": orthography,
+                      "uncovered_orthography": uncovered_orthography}, examples, warnings)
     log.info("Vocabulary=%s | alphabet=%s/%s | examples=%s/%s | Icefall=%s",
              report["vocab_size"], report["alphabet_covered"], report["alphabet_total"],
              report["examples_passed"], report["examples_total"], checks["passed"])
@@ -197,10 +205,10 @@ def validate(out, log, *, write_reports=True):
     return len(examples)
 
 
-def save_reports(out, report, settings, manifest, checks, vocabulary, alphabet, uncovered, examples, warnings):
+def save_reports(out, report, settings, manifest, checks, vocabulary, character_coverage, examples, warnings):
     for filename, data in {
         "tokenizer_report": report, "vocabulary_analysis": vocabulary,
-        "character_coverage": {"alphabet": alphabet, "uncovered": uncovered},
+        "character_coverage": character_coverage,
         "encode_decode_validation": examples, "icefall_compatibility_report": checks,
     }.items():
         write_json(out / "reports" / f"{filename}.json", data)
