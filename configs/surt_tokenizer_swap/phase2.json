@@ -1,0 +1,25 @@
+{
+  "phase1_run": "fa-acoustic-20261204T182016-9ef778",
+  "phase1_project_commit": "b3c2e79086a0f121e2f6d7e6396d846670179a2b",
+  "phase1_model_state_sha256": "2456d414bf8db67c604c04339ad6f6150fd9cb3eb6e3313228167435be3bf739",
+  "persian_tokenizer": {
+    "build_attempt": "cv27-20261205T195839-VzJpiL",
+    "vocabulary": 500,
+    "special_ids": {"<blk>": 0, "<sos/eos>": 1, "<unk>": 2},
+    "sha256": {
+      "bpe.model": "fa7d926a4cedcb84ce1fc1eecdeb9d108ada7144880b7a9a57ac0b3365f26fd2",
+      "tokens.txt": "4ea8b93caa043eb15508ba3d2322c8a5a660158cf83da0550d5c5d2e4f64acea"
+    }
+  },
+  "smoke": {
+    "relative_wav": "smoke/attempt-01/input.wav",
+    "sha256": "852fd6e571398e1585d59891b3786d4deb3b5281bd83b27cee97e63c185e6b85",
+    "seconds": 20.7904375,
+    "target_word_overlap": 0.2,
+    "observed_word_overlap": 0.07427994240140459
+  },
+  "production": {
+    "receipt_sha256": "996c119d0f10a9f424440eb60e6f2b946fba19ea8e8e5c3d8b343fad837ff065",
+    "meetings": 240
+  }
+}
