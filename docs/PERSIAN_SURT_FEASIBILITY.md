@@ -1,8 +1,10 @@
 # Persian SURT feasibility — current evidence and open gates
 
 Updated 2026-12-02. The current research target is Persian language adaptation
-of SURT 2.0 for overlapping voices. The [roadmap](PERSIAN_SURT_ROADMAP_FA.md)
-and [stage prompts](prompts/PERSIAN_SURT_FOLLOWUPS.md) define the next gated work.
+of SURT 2.0 for streaming transcription with up to two simultaneous
+utterances. The model's two transcript branches are reusable across speaker
+turns. The [roadmap](PERSIAN_SURT_ROADMAP_FA.md) and
+[stage prompts](prompts/PERSIAN_SURT_FOLLOWUPS.md) define the next gated work.
 Stages 1A, 1B and technical 1C are accepted. Stage 2 data/audio/tokenizer execution is verified from the `pilot2-20261202-b` review bundle: seven hashes match, Kaggle contract tests passed, 64 clips/eight speakers and 265.272 measured seconds were prepared. Its formal gate remains OPEN with five identified evidence blockers. See the [stage 2 review and project decision](experiments/surt_pilot_2_review_2026-12-02.md).
 
 ## What passed

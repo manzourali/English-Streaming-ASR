@@ -125,9 +125,9 @@ Recorded on successful execution: original checkpoint/tokenizer hashes,
 before/after full model-state digests, tensor shapes/distributions/zero and
 NaN/Inf counts, encoder and mask time windows, per-branch mask means, auxiliary
 CTC linear logits and CTC LogSoftmax outputs, posterior/blank/entropy statistics,
-and actual transducer Joint logits from beam search. Masks are nonnegative ReLU
-feature multipliers, not normalized probabilities or separated waveforms.
-Mask entropy and waveform separation scores are intentionally inapplicable.
+and transducer joiner logits from beam search. The ReLU masks are nonnegative
+multipliers on acoustic features that feed the two transcription branches.
+The simulator supplies the source-reference WAVs for each mixture.
 
 Consecutive output-window statistics are available, but this path is the accepted
 whole-file bounded-context decode. It does not establish a new incremental-state
@@ -337,8 +337,10 @@ list covers exactly the same 240 meetings, with zero reported numerical failures
 and identical model-state hashes before/after. The supplied JUnit XML records
 30 passed, zero failed/errors/skipped. All 59 locked implementation files match
 local source; 29 distinct present stage-referenced artifacts match their hashes.
-The bounded engineering objective is successful; Persian recognition, waveform
-separation, unique four-hour speech and live four-hour streaming are not established.
+The bounded engineering objective is successful. This establishes simulation
+and numerical inference on mixtures generated from 110.28 seconds of unique
+source speech. Persian transcript quality and stateful streaming each require
+their own evaluation protocol.
 See the [final review, integrity limits and conclusions](persian_acoustic_phase1_final_review_2026-12-04.md).
 Earlier pending/failed entries above remain the chronological implementation
 record and are superseded for final observed status by this review.

@@ -6,7 +6,7 @@ The input is the existing Phase 3 mono synthetic mixture at its recorded sample 
 
 ## Target
 
-The selected SURT-family target is represented as:
+The legacy manifest for two source clips uses the following onset-order format:
 
 ```text
 heat_two_channel_transcripts
@@ -14,7 +14,12 @@ channel 0: transcript of the source with earlier start time
 channel 1: transcript of the other source
 ```
 
-This is a deterministic HEAT-style source-onset assignment appropriate to the project’s current two-source mixtures. It creates *model output channels*, not real speaker labels or identities. The exact external Icefall recipe owns BPE/tokenization and may validate or adapt the assignment to its documented format.
+The current Icefall SURT recipe assigns reference utterances in start-time order
+to the first available branch under HEAT. A branch becomes available when its
+previous utterance ends. The same speaker can occupy different branches on
+different turns, including in a two-speaker meeting. Use the pinned recipe's
+per-utterance assignment and tokenization for multi-turn training.
+[SURT 2.0 paper](https://arxiv.org/html/2306.10559)
 
 ## Loss
 
@@ -22,7 +27,12 @@ The selected SURT 2.0 recipe—not this project—must compute the exact transdu
 
 ## Output and evaluation mapping
 
-The model produces two unordered transcript channels. Evaluation uses permutation-invariant WER with empty-channel padding; no speaker-attributed WER or diarization claim is made. The implementation stores enough provenance to rebuild a target example:
+The model produces two transcript streams with reusable branch indices. The
+legacy two-source evaluator uses permutation-invariant WER with empty-channel
+padding. The current SURT protocol uses utterance-level ORC-WER for multi-turn
+transcription. The model's mask estimator operates on acoustic features to
+support recognition. The implementation stores the provenance needed to
+rebuild a target example:
 
 - mixture/sample ID, path, sample rate, duration, and split;
 - source/speaker IDs, source transcripts, source timing, overlap interval/ratio;

@@ -15,11 +15,12 @@ original unchanged English SURT acoustic/numerical evaluation pipeline. The
 reusable simulator adapter, segmentation, common-gain safety and recovery paths
 have real Kaggle evidence and passing contract-test results.
 
-This establishes data-generation and model-input feasibility. It does not
-establish Persian recognition quality, waveform separation quality, persistent
-speaker identities, natural-conversation quality, independent four-hour source
-diversity or continuous four-hour stateful streaming. No training was performed.
-The separate historical Persian gate 2 is not accepted or closed by this review.
+This establishes data-generation and model-input feasibility. The experiment
+used simulated mixtures from a small source pool and an inference-only
+acoustic protocol. The project's recognition target is two streams of
+transcribed speech with reusable branches. Assessing Persian transcription
+quality and stateful streaming requires the corresponding protocols. The
+separate historical Persian gate 2 remains open.
 
 ## Generated data
 
@@ -68,9 +69,10 @@ overlap factor as a measured result.
   evaluation loop and excludes model setup/loading and data generation. It is
   not live latency, a paper benchmark or a training-cost estimate.
 
-The English checkpoint/tokenizer was not adapted; Persian WER, loss-based
-adaptation and language competence were not established. Feature masks are not
-waveform estimates, and no SI-SDR separation claim follows from these results.
+The evaluation used the original English checkpoint and tokenizer. The
+feature masks are internal multipliers for the two transcription paths.
+The clean WAVs provided by FastMSS are source references for the generated
+mixtures. The model outputs are token sequences with emission frames.
 
 ## Recovery, tests and integrity
 
@@ -88,12 +90,13 @@ The supplied JUnit XML records **30 tests, 0 failures, 0 errors, 0 skipped** in
 approval, integrity and recovery tests. Tests ran on the user's Kaggle runtime;
 no local test/model/audio execution was performed for this review.
 
-All **59** entries in the run's implementation lock match current local source
-bytes, including the test file. Across current completed-stage and five-gate
-inventories, **29 distinct present files** matched with no mismatches or conflicting
-hashes; 2967 distinct referenced files were outside this small bundle. Most full audio, per-meeting diagnostics and original
-source artifacts are intentionally absent from the small review bundle, so
-their full inventories cannot be independently rehashed locally. The XML was
+All **59** entries in the run's implementation lock matched the checkout used
+for the December 4 evidence review, including the test file. Across the
+completed-stage and five-gate inventories, **29 distinct present files**
+matched their expected hashes. The 2967 other distinct referenced files were
+outside this small bundle. Most full audio, per-meeting diagnostics and original
+source artifacts are absent from the review bundle, so their full inventories
+cannot be independently rehashed locally. The XML was
 supplied separately and is not claimed to be covered by the original run seals.
 Old ZIP index files included in this extracted bundle refer to earlier archives;
 their archive bytes were not supplied and their SHA256 values are not proof of

@@ -1,9 +1,14 @@
 # Persian Streaming ASR with Overlapped Speech — SURT 2.0
 
-The research goal is Persian language adaptation of SURT 2.0 for continuous
-recognition of two overlapping voices. Two output channels do not guarantee
-persistent speaker identities. The existing repository/package names are kept
-for installation compatibility.
+The research goal is to adapt SURT 2.0 for continuous Persian transcription with
+up to two simultaneous utterances. Each output branch is a reusable transcript
+stream. HEAT assigns training references by utterance start time and branch
+availability, so a speaker's utterances can appear on different branches within
+one meeting. SURT uses internal feature masks to support transcription. The
+project evaluates transcript accuracy and streaming behavior.
+[SURT 2.0 paper](https://arxiv.org/html/2306.10559)
+
+The existing repository/package names are kept for installation compatibility.
 
 Start with the [current Persian roadmap](docs/PERSIAN_SURT_ROADMAP_FA.md).
 The synthetic infrastructure smoke and real English stage 1A passed. The real
@@ -184,9 +189,11 @@ and does not demonstrate natural conversation dynamics. Acquisition/alignment
 can be inherited into a fresh segmentation run with `inherit-prepared`, but
 smoke, SURT compatibility and calibration must be checked again.
 
-Each meeting contains `input.wav`, both `speaker_N.wav` references and transcripts,
-`cuts.jsonl.gz`, raw FastMSS integrity receipts and `meeting.json` with source placements,
-word times, activity, target/measured overlap, seed, HMM configuration and hashes.
+Each generated meeting contains `input.wav`, both `speaker_N.wav` source
+references and transcripts, `cuts.jsonl.gz`, FastMSS integrity receipts and
+`meeting.json` with source placements, word times, activity, target/measured
+overlap, seed, HMM configuration and hashes. The simulator supplies the reference
+WAVs for data preparation and training.
 Final audio follows the accepted LibriCSS mono/16kHz/FLOAT/-23 LUFS input contract;
 one common loudness gain preserves reference amplitude relationships. Every
 production meeting is a resume unit; incomplete attempts remain as evidence.
@@ -206,10 +213,12 @@ is available when a future caller needs them. Prior run/cache files are preserve
 Source reuse counts distinguish four hours of mixtures from unique source speech.
 Outputs and credentials never belong in Git.
 
-Acoustic reports distinguish encoder states, ReLU feature masks, auxiliary CTC
-logits/log-probabilities and actual transducer Joint logits. These outputs cannot
-establish Persian recognition. Tensor-window diagnostics do not establish live
-streaming-state parity, fixed speaker identity or waveform separation quality.
+Acoustic reports record encoder states, ReLU feature masks, auxiliary CTC
+logits/log-probabilities and transducer joiner logits. These diagnostics assess
+the numerical behavior of the two transcription branches. The accepted
+stateful-streaming protocol and Persian transcript evaluation use their own
+inputs and metrics.
+[Persian acoustic evidence review](docs/experiments/persian_acoustic_phase1_final_review_2026-12-04.md)
 
 FastMSS academic citation, as supplied by its repository:
 
