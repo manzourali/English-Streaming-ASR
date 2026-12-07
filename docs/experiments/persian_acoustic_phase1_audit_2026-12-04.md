@@ -10,7 +10,7 @@ and a bounded smoke workflow; production remains subject to review of five gates
 | --- | --- |
 | Accepted English inference | `scripts/surt_libricss_eval/inference.py`: strict original checkpoint loading, `decode()`, two feature masks, shared Zipformer, optional LSTM branch tying, modified beam search=4 |
 | English preprocessing | `scripts/surt_libricss_eval/pipeline.py`: SDM channel 0, mono float waveform, 16kHz, pinned Lhotse loudness normalization to -23 LUFS; KaldifeatFbank defaults, 80 bins; no x32768 |
-| Original source and model | `configs/surt_base/pins.json`, `configs/surt_libricss_eval/pins.json`: Icefall `f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1`; English BPE=500; source/asset hashes remain authoritative |
+| Original source and model | Icefall `f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1` and the English SentencePiece Unigram tokenizer (500 pieces) are identified by the source and asset hashes in `configs/surt_base/pins.json` and `configs/surt_libricss_eval/pins.json`. |
 | CV27 API | `scripts/surt_pilot/access.py`: `Probe`, empty authenticated POST, safe metadata allowlist, URL retained only in memory; `clean_key()` |
 | Bounded transport | `scripts/surt_pilot/acquire.py`: `RangeReader`, exact 206/Content-Range/length validation, cache block SHA256, persistent charged-byte ledger; `ScanLimit` and complete bounded `metadata_snapshot()` |
 | Previous acquisition | `scripts/surt_pilot/cache_subset.py`, pilot-v1 configuration and evidence: sequential gzip prefix; 256MiB cumulative cap; existing cache must be retained. No clip-addressable API established |

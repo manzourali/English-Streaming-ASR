@@ -4,6 +4,8 @@
 Scripted Speech 27.0 توکنایزر SentencePiece BPE با **دقیقاً ۵۰۰ قطعه** می‌سازد.
 دریافت صوت، اجرای SURT و تغییر checkpoint در این فاز انجام نمی‌شود.
 
+توکنایزر همراه وزن اصلی انگلیسی SURT Base از نوع **SentencePiece Unigram Tokenizer (500 vocabulary pieces)** است. ممیزی فایل پین‌شدهٔ `bpe.model` نوع `UNIGRAM` و `byte_fallback = false` را از `ModelProto` خواند. [گزارش مشخصات توکنایزر اصلی](../docs/experiments/surt_libricss_eval_review_2026-12-03.md#مدل-داده-و-پروتکل)
+
 ## اجرا در نشست تازه
 
 1. فایل‌های `tokenizer_pipeline/` و [نوت‌بوک ۱۶](../notebooks/16_persian_surt_tokenizer_kaggle.ipynb)

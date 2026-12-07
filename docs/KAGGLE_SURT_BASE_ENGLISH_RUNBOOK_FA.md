@@ -42,13 +42,13 @@ optimizer step، train و prepare کامل را دوباره اجرا نکنید
 | revision واقعی HF | `5413ea7aac8d667d36127260ce5fa54253d74270` |
 | وزن این اجرا | `exp/surt_base/pretrained.pt`؛ SHA256 `919bb9454526fb9ad963eb5a4168940a43c3b8331017a1c9ade477197c7072d4` |
 | وزن‌های متفاوت | `exp/zipformer_base.pt` آغازین تک‌گوینده؛ `exp/surt_base_adapt/pretrained.pt` تطبیق LibriCSS؛ `exp/surt_large/pretrained.pt` مدل Large؛ استفاده نمی‌شوند |
-| tokenizer همراه وزن | `data/lang_bpe_500/{bpe.model,tokens.txt}` از همان revision؛ واژگان ۵۰۰، blank=۰، unk=۲؛ `#0/#1` disambiguation خارج vocabulary |
+| tokenizer همراه وزن | **SentencePiece Unigram Tokenizer (500 vocabulary pieces)** در `data/lang_bpe_500/{bpe.model,tokens.txt}` از همان revision. شناسه‌ها `blank=0` و `unk=2` هستند و `#0/#1` قطعه‌های disambiguation خارج از واژگان‌اند. |
 | mask encoder | DPRNN، ۴ بلوک، dim=۲۵۶، segment=۳۲، randomization خاموش (default recipe) |
 | recognition | Zipformer layers=`2,2,2,2,2`، dim=۲۵۶، FF=۷۶۸، attention/unmasked=۱۹۲، heads=۸، factors=`1,2,4,8,2`، kernels=۳۱ |
 | branch tying | `--use-joint-encoder-layer lstm`، LSTM مشترک دو شاخه طبق `get_joint_encoder_layer`؛ decoder/joiner=۵۱۲، context=۲ |
 | context | decode chunk=۳۲ frame پیش از subsampling، left chunks=۴؛ دو شاخه بدون تضمین هویت ثابت گوینده |
 
-BPE با تک‌تک ۵۰۰ token تطبیق داده می‌شود. قبل از model load، import واقعی recipe، NVRTC،
+هر ۵۰۰ قطعهٔ توکنایزر با شناسهٔ متناظر در `tokens.txt` تطبیق داده می‌شود. قبل از model load، import واقعی recipe، NVRTC،
 k2/kaldifeat و CUDA و عملیات کوچک GPU و پل `torch.from_numpy(...).numpy()` آزموده می‌شود.
 مدل ساخته‌شده با تمام کلیدها و shapeهای checkpoint مقایسه و با `strict=True` بارگذاری می‌شود؛
 تطبیق واقعی checkpoint تا دریافت نتیجهٔ Kaggle **تأیید نشده است**. در ناسازگاری،

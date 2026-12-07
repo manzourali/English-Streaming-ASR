@@ -165,10 +165,10 @@ PY
 ) > "$CELL_LOG" 2>&1
 ```
 
-## 3. BPE and bounded fixture
+## 3. English tokenizer and bounded fixture
 
-The English BPE is the existing model referenced by Icefall's stage 10, not a
-new tokenizer. Assert its previously observed SHA-256. Do not call `prepare.sh`.
+Reuse the English SentencePiece Unigram tokenizer (500 pieces) referenced by Icefall's stage 10.
+Assert the previously observed SHA-256 of `bpe.model`. Do not call `prepare.sh`.
 Retry section 2 successfully before this section. The previous failed build may
 have created a nonempty `surt-fixture` directory, which the builder refuses to
 overwrite. This retry uses `surt-fixture-v2` and leaves the old files untouched.
@@ -395,7 +395,7 @@ Inspect the recognition and error files for all expected nonempty groups.
 `write_surt_error_stats` uses MeetEval's ORC assignment and reports WER against
 the invented text. A missing score, import error, missing checkpoint, out-of-
 memory, or lack of real chunk-state support is a failed or partial test—not a
-zero WER or a verified recipe. Preserve the logs, BPE hash, full package freeze,
+zero WER or a verified recipe. Preserve the logs, tokenizer hash, full package freeze,
 input/fixture/checkpoint hashes, GPU sampling and actual command lines.
 
 

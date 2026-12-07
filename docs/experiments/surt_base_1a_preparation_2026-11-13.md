@@ -15,7 +15,7 @@ Official small HF metadata and pinned Icefall source were inspected. The model r
 `5413ea7aac8d667d36127260ce5fa54253d74270`; the selected weight is
 `exp/surt_base/pretrained.pt`, 106944796 bytes, LFS SHA256
 `919bb9454526fb9ad963eb5a4168940a43c3b8331017a1c9ade477197c7072d4`.
-The companion BPE/tokens and original/patched recipe hashes are pinned in
+The companion tokenizer files (SentencePiece Unigram, 500 pieces) and original/patched recipe hashes are pinned in
 `configs/surt_base/pins.json`. Metadata evidence and primary source addresses are saved separately.
 Actual weight tensor compatibility remains a Kaggle check, not a local success claim.
 
@@ -45,7 +45,7 @@ Tests cover both pinned patches, branch grouping, one-load/two-pass structure, e
 permutation/empty-stream scoring, distinct speakers, mixture duration/gains/true overlap,
 the Mac downloader guard, and a failed-run archive retaining logs/hashes while excluding audio
 and weights. Array fixtures test arithmetic only. Local soundfile/GPU import, audio decoding,
-BPE runtime parity, tensor strict load and recognition quality were not executed.
+tokenizer runtime parity, tensor strict load and recognition quality were not executed.
 
 Run Kaggle cells 1–5 in order; on a failure stop model work and run cell 5 for diagnostics.
 Return `/kaggle/working/surt-base-1a-review.tar.gz`. Inspect both branches, references, score

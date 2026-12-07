@@ -94,7 +94,7 @@ identical across environments; save hashes of actual inputs and outputs.
 ## Future Kaggle gate
 
 1. Record exact project and Icefall commits, hardware and dependencies; download
-   the existing English BPE only on Kaggle and record its hash.
+   the existing English SentencePiece Unigram tokenizer only on Kaggle and record its hash.
 2. Build and strictly validate the fixture. Inspect the actual empty-group probe
    and all six group counts before any training.
 3. With one actual batch, disable optional MUSAN and SpecAugment and configure
@@ -109,6 +109,6 @@ identical across environments; save hashes of actual inputs and outputs.
    mask and encoder on whole input batches; it does not by itself prove an
    incremental stateful streaming API or real-time performance.
 
-Capture commands, logs, package versions, GPU and peak VRAM, input/BPE/model
+Capture commands, logs, package versions, GPU and peak VRAM, input/tokenizer/model
 hashes, optimizer-step evidence, checkpoint reload and decode artifacts. Do not
 claim success for any step whose evidence is missing.

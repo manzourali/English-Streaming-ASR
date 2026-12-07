@@ -14,7 +14,7 @@ GPU تک‌کارت و Internet روشن باشد. اجرای سنگین، نص�
 
 در session موفق 1A اجرا کنید: `/kaggle/working/surt-venv-py312`،
 `/kaggle/working/icefall-surt-base` و `/kaggle/working/surt-base-1a` موجود باشند.
-وزن، BPE انگلیسی، `results/result.json` و `checkpoint-contract.json` قبلی لازم‌اند.
+وزن، توکنایزر انگلیسی SentencePiece Unigram، `results/result.json` و `checkpoint-contract.json` قبلی لازم‌اند.
 در session جدید، assets ذخیره‌شده و مجاز قبلی را به همین مسیرها بازگردانید؛ اگر venv قابل
 استفاده نیست، محیط را طبق سلول ۲ راهنمای 1A بازسازی کنید. صرف وجود پوشهٔ venv کافی نیست.
 سلول ۲ این راهنما نصب/upgrade نمی‌کند؛ drift محیط باید با حفظ freeze بررسی شود.
@@ -96,7 +96,7 @@ BPE فقط از چهار متن واقعی mini-train ساخته می‌شود،
 با متن held-out بازآموزی نمی‌شود. پوشش اندک Latin باید محدودیت اعلام شود؛ تست متنی شاهد
 تشخیص گفتار code-switching نیست. این سیاست normalization و vocab ادعای tokenizer نهایی ندارد.
 
-checkpoint رسمی Base و BPE انگلیسی 1A مبنا هستند؛ هش هر دو پیش از کار بررسی می‌شود.
+checkpoint رسمی Base و توکنایزر انگلیسی SentencePiece Unigram در 1A مبنا هستند. هش هر دو پیش از کار بررسی می‌شود.
 ۹ tensor وابسته به واژگان شامل embedding، joiner output، CTC و simple AM/LM projections
 در `transfer-report.json` ممیزی می‌شوند. نگاشت ردیف‌ها با piece عادی یکسان و نقش special
 انجام می‌شود؛ blank انگلیسی ۰ و unk انگلیسی ۲ به blank جدید ۰ و unk جدید ۱ می‌روند.

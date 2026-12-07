@@ -10,6 +10,7 @@
 ## مدل، داده و پروتکل
 
 - وزن: `exp/surt_base/pretrained.pt` از `desh2608/icefall-surt-libricss-dprnn-zipformer`، revision برابر `5413ea7aac8d667d36127260ce5fa54253d74270`؛ SHA256 وزن: `919bb9454526fb9ad963eb5a4168940a43c3b8331017a1c9ade477197c7072d4`. همان Base انگلیسی 1A با tokenizer همراه؛ بدون adaptation جدید.
+- توکنایزر انگلیسی همراه وزن **SentencePiece Unigram Tokenizer (500 vocabulary pieces)** است. ممیزی ۲۰۲۶-۱۲-۰۷ مقدارهای `trainer_spec.model_type = UNIGRAM`، `trainer_spec.vocab_size = 500` و `trainer_spec.byte_fallback = false` را از `ModelProto` استخراج کرد. تعداد قطعه‌های `BYTE` صفر بود. نام `bpe.model` نام فایل در recipe است. SHA-256 فایل با pin پروژه برابر است (`c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5`). [ممیزی در نوت‌بوک ۱۶](../../notebooks/16_persian_surt_tokenizer_kaggle.ipynb)
 - Icefall: `f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1`؛ modified beam search با beam=4، B=1، FP32، decode chunk=32 و left chunks=4.
 - داده: ضبط واقعی SDM کانال صفر با loudness برابر −23 LUFS؛ ۲۸ بازهٔ مرجع‌بندی‌شدهٔ ۱۰–۶۰ثانیه‌ای از session1 تا session9؛ session0 کنار گذاشته شده است.
 - شش نمونه از هر OV10/OV20/OV30/OV40 و دو نمونه از هر 0L/0S؛ تمام بازه‌ها دو گویندهٔ مرجع متمایز دارند. مجموع صوت ۵۱۳٫۷۸۸۴۳۷ ثانیه، حدود ۸٫۵۶ دقیقه است.
