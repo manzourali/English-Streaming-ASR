@@ -47,14 +47,24 @@ def config(run):
 
 def budget(run, extra=0):
     run = Path(run)
-    cfg = config(run)
-    # Includes cache and archives in the independent phase, not older phases.
+    limits = config(run)['limits']
+    # Count phase artifacts and caches, excluding any separately managed runtime
+    # directories declared by the experiment. The filesystem check still sees them.
     root = run.parent.parent
-    used = sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
-    if used + extra > cfg['limits']['disk_bytes']:
-        raise RuntimeError('Independent phase disk cap exceeded')
-    if shutil.disk_usage(root).free < extra + cfg['limits']['min_free_bytes']:
-        raise RuntimeError('Insufficient free disk space')
+    runtime_dirs = set(limits.get('runtime_dirs', ()))
+    used = 0
+    for folder, dirs, files in os.walk(root):
+        directory = Path(folder)
+        if directory == root:
+            dirs[:] = [name for name in dirs if name not in runtime_dirs]
+        used += sum(path.stat().st_size for name in files if (path := directory / name).is_file())
+    cap = limits['disk_bytes']
+    if used + extra > cap:
+        raise RuntimeError(f'Independent phase disk cap exceeded: used={used}, requested={extra}, cap={cap} bytes')
+    free = shutil.disk_usage(root).free
+    required = extra + limits['min_free_bytes']
+    if free < required:
+        raise RuntimeError(f'Insufficient free disk space: free={free}, required={required} bytes')
 
 
 def selection(run):
