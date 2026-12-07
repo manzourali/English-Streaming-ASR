@@ -124,3 +124,52 @@ restart backup: full WAV/manifest trees, source dependencies and canonical paren
 paths remain necessary. Future adaptation planning needs substantially more
 unique speaker/source coverage, independent splits and explicit Persian text
 metrics. It must be authorized separately rather than inferred from this phase.
+
+## Notebook 17 smoke follow-up — 2026-12-07
+
+Kaggle run `compare-smoke-20261207T104200-e5dEd2` passed on one original
+Phase 1 mixture. The WAV hash matched the archived baseline, and the mixture
+duration was 20.7904 seconds with 7.42799% measured word-level overlap.
+The run used project commit `977a433b6ae9a3b81d6f289e79b2d002e1054b90`.
+
+The official English SURT Base checkpoint ran one forward pass using its
+original vocabulary. The notebook decoded the resulting IDs with the English
+SentencePiece Unigram model and with the Persian SentencePiece BPE from
+`assets/lang_bpe_500_fa`. The archived input binding identifies this directory,
+and both Persian asset hashes and the driver hash match the checkout.
+The two text renderings share the same forward pass and logits.
+[Notebook 17 driver](../../scripts/surt_tokenizer_swap.py#L245) ·
+[Persian tokenizer assets](../../assets/lang_bpe_500_fa).
+
+| Metric | Phase 1 smoke | Notebook 17 smoke | Change |
+| --- | ---: | ---: | ---: |
+| CTC mean logit | -19.1905574799 | -19.1905574799 | 0 |
+| CTC logit standard deviation | 8.6600046158 | 8.6600046158 | 0 |
+| CTC mean blank probability | 0.8731887341 | 0.8731887341 | 0 |
+| Joiner mean logit | -10.4768910273 | -10.4768905640 | +4.63e-7 |
+| Joiner logit standard deviation | 4.9291952371 | 4.9291954041 | +1.67e-7 |
+| Joiner mean blank probability | 0.8359427055 | 0.8359426260 | -7.95e-8 |
+
+Both runs recorded 518,000 CTC logits and 2,033,500 joiner logits across
+518 joiner calls. The minimum, maximum, and counts of zeros, NaNs, and
+infinities matched for each head. All three counts were zero. Phase 1
+recorded joiner statistics per call, so the review pooled them by the number
+of logits, and weighted blank probabilities by the number of rows. The
+differences are consistent with floating-point rounding in the two
+aggregation methods. The archived summaries support this aggregate
+comparison. Measuring the maximum elementwise difference across runs would
+require raw logits from both runs.
+
+The official checkpoint and encoder summaries matched the baseline. The
+model-state SHA-256 matched Phase 1 both before and after the new run.
+Both branches emitted the same IDs at the same frames as Phase 1, with
+91 and 29 tokens. The token tables map 497 of 500 IDs to different pieces,
+including every emitted ID in this sample. The Persian display in the
+archived meeting report reflects that mapping. The experiment measures
+output rendering on one mixture, with Persian recognition quality outside
+its scope.
+
+The review ZIP SHA-256
+`ace22f3de986b311095f84bd822481543dd5e280a176fcf48f2333247adc9373`
+matches the Kaggle log. All nine indexed report files matched their hashes.
+The run reported 2.4145 seconds for the inference loop on Tesla T4.

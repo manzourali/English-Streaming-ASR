@@ -342,3 +342,13 @@ separation, unique four-hour speech and live four-hour streaming are not establi
 See the [final review, integrity limits and conclusions](persian_acoustic_phase1_final_review_2026-12-04.md).
 Earlier pending/failed entries above remain the chronological implementation
 record and are superseded for final observed status by this review.
+
+## Notebook 17 smoke follow-up — 2026-12-07
+
+Notebook 17 passed on the same Phase 1 smoke WAV. One forward pass through
+the English SURT Base produced the same 91 and 29 token IDs and emission
+frames as the Phase 1 baseline. The notebook used the Persian BPE from
+`assets/lang_bpe_500_fa` to render those IDs as a second text output.
+The CTC summaries matched exactly. The joiner mean differed by about
+`4.63e-7` after pooling the Phase 1 per-call statistics.
+[Numeric comparison and audit evidence](persian_acoustic_phase1_final_review_2026-12-04.md#notebook-17-smoke-follow-up--2026-12-07).
