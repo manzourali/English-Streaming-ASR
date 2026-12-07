@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import hashlib
 import io
+from itertools import chain
 import json
 from pathlib import Path
 import shutil
@@ -17,6 +18,8 @@ from surt_libricss_eval.eval_common import ROOT, kaggle_only, read, sha256, writ
 
 
 CONFIG = ROOT / "configs/surt_tokenizer_swap/phase2.json"
+PHASE1_RUNS = Path("/kaggle/working/persian-acoustic-phase1/runs")
+KAGGLE_INPUT = Path("/kaggle/input")
 PHASE1_LOADER_FILES = {
     "config.json": "configs/surt_libricss_eval/evaluation.json",
     "pins.json": "configs/surt_libricss_eval/pins.json",
@@ -85,27 +88,69 @@ def read_tokenizers(persian, english, cfg):
     return (*processors, differences, spm.__version__)
 
 
-def freeze_audio(scope, source, cfg):
-    """Resolve relative files from the original seal so copied inputs can be mounted read-only."""
-    phase1 = Path("/kaggle/working/persian-acoustic-phase1/runs") / cfg["phase1_run"]
-    if scope == "smoke":
-        smoke = cfg["smoke"]
-        location = source or phase1
-        path = location / smoke["relative_wav"] if location.is_dir() else location
-        if source is None and not path.is_file():
-            candidates = sorted(Path("/kaggle/input").rglob(Path(smoke["relative_wav"]).name))
-            path = next((candidate for candidate in candidates if candidate.is_file()
-                         and candidate.stat().st_size == smoke["bytes"]
-                         and sha256(candidate) == smoke["sha256"]), None)
-            if path is None:
-                raise ValueError(
-                    "Phase 1 smoke WAV missing. Attach the private input.wav in Kaggle Add Input "
-                    "or set AUDIO_SOURCE to its exact mounted path."
-                )
-        verify_file(path, smoke["sha256"])
-        return [dict(id="smoke", path=str(path.resolve()), **smoke)]
+def freeze_smoke(source, cfg, run):
+    smoke = cfg["smoke"]
+    relative = Path(smoke["relative_wav"])
+    if source is None:
+        candidates = chain(
+            (PHASE1_RUNS / cfg["phase1_run"] / relative, PHASE1_RUNS / smoke["source_run"] / relative),
+            PHASE1_RUNS.glob(f"*/smoke/attempt-*/{relative.name}"),
+            KAGGLE_INPUT.rglob(relative.name),
+        )
+    elif source.is_dir():
+        candidates = [source / relative, *sorted(source.rglob(relative.name))]
+    elif source.suffix.lower() != ".zip":
+        verify_file(source, smoke["sha256"])
+        return dict(id="smoke", path=str(source.resolve()), **smoke)
+    else:
+        candidates = []
 
-    source = source or phase1
+    for path in candidates:
+        if path.is_file() and path.stat().st_size == smoke["bytes"] and sha256(path) == smoke["sha256"]:
+            return dict(id="smoke", path=str(path.resolve()), **smoke)
+
+    if source is None:
+        archives = [
+            *sorted(PHASE1_RUNS.glob("*/review-PRIVATE-*.zip")),
+            *sorted(KAGGLE_INPUT.rglob("review-PRIVATE-*.zip")),
+        ]
+    elif source.is_dir():
+        archives = sorted(source.rglob("review-PRIVATE-*.zip"))
+    else:
+        archives = [source]
+    member = relative.as_posix()
+    for archive in archives:
+        try:
+            with zipfile.ZipFile(archive) as bundle:
+                entry = bundle.getinfo(member)
+                if entry.file_size != smoke["bytes"]:
+                    continue
+                with bundle.open(entry) as stream:
+                    audio = stream.read(smoke["bytes"] + 1)
+        except (KeyError, OSError, RuntimeError, zipfile.BadZipFile) as error:
+            print(f"Skipped smoke archive {archive}: {type(error).__name__}", flush=True)
+            continue
+        if hashlib.sha256(audio).hexdigest() != smoke["sha256"]:
+            continue
+        restored = run / "phase1-smoke.wav"
+        with restored.open("xb") as stream:
+            stream.write(audio)
+        return dict(id="smoke", path=str(restored.resolve()), source_archive=str(archive.resolve()),
+                    archive_member=member, **smoke)
+
+    searched = str(source) if source is not None else f"{PHASE1_RUNS} and {KAGGLE_INPUT}"
+    raise ValueError(
+        f"Original Phase 1 smoke WAV (SHA-256 {smoke['sha256']}) absent from {searched}. "
+        "Set AUDIO_SOURCE to the original input.wav or the Phase 1 review ZIP."
+    )
+
+
+def freeze_audio(scope, source, cfg, run):
+    """Resolve the same sealed inputs from the original run or a private mount."""
+    if scope == "smoke":
+        return [freeze_smoke(source, cfg, run)]
+
+    source = source or (PHASE1_RUNS / cfg["phase1_run"])
     receipt = source / "production-completed.json"
     verify_file(receipt, cfg["production"]["receipt_sha256"])
     production = read(receipt)
@@ -248,7 +293,7 @@ def evaluate(args):
         raise RuntimeError("Use the clean checkout of the exact user-pushed project SHA")
     target = run / "meetings"
     cfg = read(CONFIG)
-    meetings = freeze_audio(args.scope, args.audio_source, cfg)
+    meetings = freeze_audio(args.scope, args.audio_source, cfg, run)
     tokenizer = stage_tokenizer(args.persian_tokenizer, run, cfg["persian_tokenizer"])
     for filename, origin in PHASE1_LOADER_FILES.items():
         shutil.copyfile(ROOT / origin, run / filename)
@@ -349,11 +394,21 @@ def main():
     compare.add_argument("--audio-source", type=Path, help="Override discovery of the original Phase 1 input")
     compare.add_argument("--scope", choices=("smoke", "full"), required=True)
     compare.add_argument("--repeat", action="store_true", help="Compare three independent smoke forwards")
+    probe = commands.add_parser("check-input", help="Verify the original smoke WAV before model setup")
+    probe.add_argument("--run", type=Path, required=True)
+    probe.add_argument("--audio-source", type=Path)
     package = commands.add_parser("archive")
     package.add_argument("run", type=Path)
     args = parser.parse_args()
     if args.command == "archive":
         archive(args.run)
+    elif args.command == "check-input":
+        kaggle_only()
+        meeting = freeze_smoke(args.audio_source, read(CONFIG), args.run)
+        write(args.run / "smoke-input.json", meeting)
+        print(f"Verified smoke WAV: {meeting['path']}")
+        if "source_archive" in meeting:
+            print(f"Phase 1 review ZIP: {meeting['source_archive']}")
     elif args.repeat and args.scope != "smoke":
         parser.error("--repeat is limited to the smoke comparison")
     else:

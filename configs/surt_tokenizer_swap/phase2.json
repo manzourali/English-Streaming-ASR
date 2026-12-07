@@ -12,6 +12,7 @@
     }
   },
   "smoke": {
+    "source_run": "fa-acoustic-20261204T174956-722294",
     "relative_wav": "smoke/attempt-01/input.wav",
     "bytes": 1330668,
     "sha256": "852fd6e571398e1585d59891b3786d4deb3b5281bd83b27cee97e63c185e6b85",
