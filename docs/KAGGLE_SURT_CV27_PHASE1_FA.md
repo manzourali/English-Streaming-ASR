@@ -18,9 +18,9 @@
 
 ## داده، ورودی‌های مفقود و تصمیم gate
 
-MDC نسخهٔ `cv-corpus-27.0-2026-09-11`، locale فارسی `fa` و dataset ID `cmu5xazgy00finq074vaqo1b3` را ارائه می‌کند. API با Secret **Persian_ASR_SURT** پس از اعطای دسترسی حساب و پذیرش شرایط، URL موقت آرشیو را می‌دهد. انتقال جدید یک آرشیو کامل ۱۱٬۲۳۶٬۶۶۰٬۹۵۶ بایتی است. محدودیت قدیمیِ prefix آزمایش پایلوت اعمال نمی‌شود. کل آرشیو و `train.tsv` در برابر پین توکنایزر کنترل می‌شوند. TSV رسمی آموزش ۳۰٬۴۱۱ ردیف دارد. [دیتاشیت فارسی](https://mozilladatacollective.com/datasets/cmu5xazgy00finq074vaqo1b3) · [API دانلود](https://mozilladatacollective.com/api-reference/docs) · [پین آرشیو و train.tsv](../tokenizer_pipeline/configs/tokenizer_config.yaml)
+MDC نسخهٔ `cv-corpus-27.0-2026-09-11`، locale فارسی `fa` و dataset ID `cmu5xazgy00finq074vaqo1b3` را ارائه می‌کند. آرشیو رسمی کامل ۱۱٬۲۳۶٬۶۶۰٬۹۵۶ بایت است. Notebook 18 آن را از خروجی متصل‌شدهٔ نوت‌بوک cv27-download می‌خواند. کل آرشیو و `train.tsv` در برابر پین توکنایزر کنترل می‌شوند. TSV رسمی آموزش ۳۰٬۴۱۱ ردیف دارد. [دیتاشیت فارسی](https://mozilladatacollective.com/datasets/cmu5xazgy00finq074vaqo1b3) · [API دانلود](https://mozilladatacollective.com/api-reference/docs) · [پین آرشیو و train.tsv](../tokenizer_pipeline/configs/tokenizer_config.yaml)
 
-در checkout بررسی‌شده BPE فارسی و انگلیسی حاضرند. آرشیو کامل CV27، checkpoint انگلیسیِ قابل‌بارگذاری، بسته‌های خصوصی اجرای قبلی شامل سه ledger پین‌شدهٔ mini و سایر مواجهه‌ها، و شواهد تأییدشدهٔ gate در دسترس نبودند. اگر آرشیو یا Base خصوصی سالم دارید به ترتیب `ARCHIVE_INPUT` و `BASE_INPUT` را وارد کنید. نوت‌بوک آن‌ها را با هش کنترل می‌کند. برای آرشیو مسیر متصل را روی فایل کامل بگذارید، نه روی خروجی metadata توکنایزر یا cache ناقص پایلوت. فهرست کامل استفاده از داده و شواهد cross-release/صوتی ورودی‌های خصوصی بازبینی هستند و از Secret قابل بازیابی نیستند.
+در checkout بررسی‌شده BPE فارسی و انگلیسی حاضرند. در مسیر تازه، خروجی نسخهٔ ذخیره‌شدهٔ `cv27-download` را با Add Input اضافه کنید. اولین سلول کد فایل کامل را زیر `/kaggle/input/notebooks/alimanzour77/cv27-download` پیدا می‌کند و `ARCHIVE_INPUT` را تنظیم می‌کند. اگر ورودی Base خصوصی سالم دارید `BASE_INPUT` را وارد کنید. نوت‌بوک هر دو فایل را با هش کنترل می‌کند. بسته‌های خصوصی اجرای قبلی شامل سه ledger پین‌شدهٔ mini و سایر مواجهه‌ها، و شواهد cross-release و صوتی همچنان ورودی‌های بازبینی هستند.
 
 | مانع باز | شاهد مورد نیاز پیش از freeze |
 | --- | --- |
@@ -81,10 +81,10 @@ MDC نسخهٔ `cv-corpus-27.0-2026-09-11`، locale فارسی `fa` و dataset I
 
 ## نشست تازه و ادامه
 
-1. نوت‌بوک Kaggle خصوصی، یک GPU و اینترنت را آماده کنید. فایل‌های پیاده‌سازی باید در SHA کامل push شده باشند. SHA را وارد کنید. checkout و محیط، ممیزی وزن و دریافت و آماده‌سازی را هر کدام بعد از مجوز مربوط روشن کنید. Python 3.12.10، uv 0.8.22، Torch/torchaudio 2.3.1+cu121، k2 و kaldifeat از freeze Base پین می‌شوند. محیط ایزوله زیر `/tmp` است. مسیر داده و اجرای خصوصی `/kaggle/working/surt-cv27-phase1` است.
-2. سلول ممیزی باید `audit.json` و reload موفق warm start را تولید کند. سپس آماده‌سازی و بررسی داده را انجام دهید. فایل شواهد و receipt gate را قبل از فعال کردن freeze در مسیر خصوصی قرار دهید. اگر شواهد آماده نیست، `data-audit.json` را برای مرور بردارید و آموزش را متوقف نگه دارید.
+1. نوت‌بوک Kaggle خصوصی، یک GPU و اینترنت را آماده کنید. فایل‌های پیاده‌سازی باید در SHA کامل push شده باشند. SHA را وارد کنید. خروجی cv27-download را با Add Input وصل کنید و سلول پیدا کردن آرشیو را اجرا کنید. checkout و محیط، ممیزی وزن و آماده‌سازی را هر کدام بعد از مجوز مربوط روشن کنید. Python 3.12.10، uv 0.8.22، Torch/torchaudio 2.3.1+cu121، k2 و kaldifeat از freeze Base پین می‌شوند. محیط ایزوله زیر `/tmp` است. مسیر داده و اجرای خصوصی `/kaggle/working/surt-cv27-phase1` است.
+2. سلول ممیزی باید `audit.json` و reload موفق warm start را تولید کند. سپس تأیید SHA-256 آرشیو متصل و آماده‌سازی داده را انجام دهید. فایل شواهد و receipt gate را قبل از فعال کردن freeze در مسیر خصوصی قرار دهید. اگر شواهد آماده نیست، `data-audit.json` را برای مرور بردارید و آموزش را متوقف نگه دارید.
 3. نوبت اول `STOP_STEP=1` اجرا می‌شود. نتیجهٔ گام صفر و یک روی validation مشترک و update واقعی را بازبینی کنید. بستهٔ مرور و بازیابی را از سلول پایانی بگیرید. برای ادامه یک attempt تازه با `STOP_STEP=500` و `RESUME_PT` گام یک بسازید؛ `AUDIT_DIR` و `FROZEN_DIR` به attempt قبلی اشاره می‌کنند. هر مرحله پوشهٔ خروجی یکتا دارد و اجرای دوبارهٔ یک مرحله با همان شناسه، نتیجهٔ قبلی را جایگزین نمی‌کند.
-4. در نشست تازه برای resume همان SHA و مسیر `PRIVATE-recovery.tar.gz` را تنظیم کنید. از `bundle-index.json` مقدار `latest`، `audit` و `frozen` را با پیشوند ریشهٔ فاز وارد کنید. mount آرشیو CV27 با SHA صحیح یا اخذ دوبارهٔ مجاز، سپس restore و restore-clips. استخراج مجدد مسیر نسبی basename را به clip cache جدید وصل و هش تمام کلیپ‌های فریز‌شده را کنترل می‌کند. resume state، شمار optimizer step، RNG پایتون و Torch/CUDA و ترتیب batch را بازمی‌گرداند. نتیجهٔ restore و اولین update ادامه را در `fit.json` بررسی کنید.
+4. در نشست تازه برای resume همان SHA و مسیر `PRIVATE-recovery.tar.gz` را تنظیم کنید. از `bundle-index.json` مقدار `latest`، `audit` و `frozen` را با پیشوند ریشهٔ فاز وارد کنید. اتصال آرشیو CV27 با SHA صحیح، سپس restore و restore-clips. استخراج مجدد مسیر نسبی basename را به clip cache جدید وصل و هش تمام کلیپ‌های فریز‌شده را کنترل می‌کند. resume state، شمار optimizer step، RNG پایتون و Torch/CUDA و ترتیب batch را بازمی‌گرداند. نتیجهٔ restore و اولین update ادامه را در `fit.json` بررسی کنید.
 
 ## بودجه و پذیرش
 
@@ -101,7 +101,7 @@ MDC نسخهٔ `cv-corpus-27.0-2026-09-11`، locale فارسی `fa` و dataset I
 
 ## خروجی و حریم داده
 
-فرمان‌ها، SHA پروژه و upstream، محیط، seed، precision، config، هویت manifest و ورودی checkpoint در receiptها ثبت می‌شوند. هر سلول شل با `%%bash` محیط و لاگ مستقل دارد و exit code را حفظ می‌کند. سلول دریافت، Secret را در kernel می‌گیرد و با stdin به subprocess می‌رساند. URL موقت یا توکن به لاگ وارد نمی‌شود.
+فرمان‌ها، SHA پروژه و upstream، محیط، seed، precision، config، هویت manifest و ورودی checkpoint در receiptها ثبت می‌شوند. هر سلول شل با `%%bash` محیط و لاگ مستقل دارد و exit code را حفظ می‌کند. سلول تأیید آرشیو، فایل متصل را در محل می‌خواند و دریافت مجدد یا Secret API ندارد.
 
 - `review.tar.gz`: شاخص SHA، خلاصهٔ عمومی داده و اجرای فنی، انتقال/خروجی پارامترها، نتایج validation و آمار optimizer. خروجی‌های طولانی سلول در `logs/<attempt>/` می‌مانند.
 - `PRIVATE-recovery.tar.gz`: بستهٔ بالا به‌همراه warm start، baseline، منتخب و آخرین training checkpoint، state optimizer/RNG، tokenizer، handoff و manifestهای خصوصی در مسیرهای نسبی اصلی. آرشیو رسمی/کلیپ‌ها و شواهد خام gate جداگانه با شرایط MDC نگهداری می‌شوند. هر دو SHA در `bundle-index.json` هستند. [راهنمای آرتیفکت‌ها](KAGGLE_SURT_ARTIFACTS_FA.md)
