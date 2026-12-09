@@ -1,0 +1,261 @@
+"""Kaggle entry points for the independent CV27 Persian single-speaker phase."""
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import sys
+import tarfile
+import time
+
+from corpus import DATASET, acquire, extract, freeze, prepare
+from phase_common import BASE, CFG, FA, ROOT, atomic, head, read, sha, verify, write
+
+HOME = Path("/kaggle/working/surt-cv27-phase1")
+ICE = HOME / "icefall"
+RUNS = HOME / "runs"
+
+
+def under_home(path):
+    if not path.resolve().is_relative_to(HOME):
+        raise ValueError(f"Recovery artifact outside {HOME}")
+    return path.relative_to(HOME).as_posix()
+
+
+def pack(path, members):
+    manifest = {under_home(file): sha(file) for file in members}
+
+    def archive(stream):
+        with tarfile.open(fileobj=stream, mode="w:gz", compresslevel=1) as tar:
+            info = tarfile.TarInfo("SHA256.json")
+            data = (json.dumps(manifest, indent=2) + "\n").encode()
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+            for file in members:
+                tar.add(file, arcname=under_home(file), recursive=False)
+    atomic(path, archive)
+
+
+def restore(archive):
+    with tarfile.open(archive, "r:gz") as source:
+        first = source.next()
+        if first is None or first.name != "SHA256.json" or not first.isfile() or first.size > 1048576:
+            raise ValueError("Invalid recovery index")
+        with source.extractfile(first) as stream:
+            manifest = json.load(stream)
+        remaining = set(manifest)
+        for member in iter(source.next, None):
+            path = PurePosixPath(member.name)
+            if (not member.isfile() or member.name not in remaining or len(path.parts) < 4
+                    or path.parts[0] != "runs" or ".." in path.parts):
+                raise ValueError("Unexpected recovery archive member")
+            destination = HOME / path
+            under_home(destination)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists():
+                verify(destination, manifest[member.name])
+            else:
+                if shutil.disk_usage(HOME).free < member.size + CFG["data"]["disk_floor_bytes"]:
+                    raise ValueError("Insufficient disk to restore recovery files")
+                def copy(stream):
+                    digest = hashlib.sha256()
+                    with source.extractfile(member) as payload:
+                        for chunk in iter(lambda: payload.read(1024**2), b""):
+                            digest.update(chunk)
+                            stream.write(chunk)
+                    if digest.hexdigest() != manifest[member.name]:
+                        raise ValueError("Recovery member SHA-256 mismatch")
+                atomic(destination, copy)
+            remaining.remove(member.name)
+        if remaining:
+            raise ValueError("Incomplete recovery archive")
+    return manifest
+
+
+def certification(audit):
+    receipt = read(audit / "audit.json")
+    if (receipt["project_commit"] != head(ROOT) or receipt["icefall_revision"] != CFG["icefall_revision"]
+            or receipt["config_sha256"] != sha(ROOT / "configs/surt_cv27_phase1/phase1.json")):
+        raise ValueError("Architecture audit belongs to a different project checkout")
+    return verify(audit / "warm-start.pt", receipt["warm_start_sha256"])
+
+
+def bundle(args, out):
+    from fit import best_of, fingerprint, load_state
+    from recognition import Recipe, export
+
+    warm_start = certification(args.audit)
+    identity = fingerprint(args.frozen, head(ROOT), sha(warm_start))
+    state = load_state(args.latest, identity)
+    best = best_of(state["history"])
+    if best is None:
+        raise ValueError("No updated checkpoint has completed validation")
+    selected = RUNS / best["checkpoint"]
+    best_path = selected.with_name(f'checkpoint-{best["step"]:06}.json')
+    verify(selected, read(best_path)["sha256"])
+    selected_state = load_state(selected, identity)
+    handoff = out / "persian-recognizer.pt"
+    recipe = Recipe(ICE)
+    coverage = {}
+
+    def save(stream):
+        coverage.update(export(recipe, sha(selected), selected_state["model"], stream))
+
+    atomic(handoff, save)
+    from recognition import strict
+    strict(recipe.single(), load_state(handoff)["model"])
+    write(out / "export.json", dict(**coverage, serialized_export_strict_reload=True,
+                                    selected=best, handoff_sha256=sha(handoff), identity=identity))
+    tokenizer = out / "tokenizer"
+    tokenizer.mkdir()
+    for name in ("bpe.model", "tokens.txt"):
+        shutil.copyfile(FA / name, tokenizer / name)
+
+    audit_files = [args.audit / name for name in ("audit.json", "transfer.json", "architecture-contract.json")]
+    audit_command = args.audit / "command.json"
+    frozen_files = [args.frozen / name for name in
+                    ("frozen.json", "train.jsonl", "validation.jsonl", "test.jsonl", "exclusions.jsonl")]
+    frozen_receipt = read(frozen_files[0])
+    for split, expected in frozen_receipt["manifests"].items():
+        verify(args.frozen / f"{split}.jsonl", expected)
+    fit_files = [args.latest.parent / name for name in
+                 ("fit.json", "updates.jsonl", "runtime.json", "command.json")]
+    fit_files = [path for path in fit_files if path.is_file()]
+    # Keep baseline and selected model recoverable as well as the resume cursor.
+    baseline = RUNS / state["history"][0]["checkpoint"]
+    baseline_receipt = baseline.with_name("checkpoint-000000.json")
+    latest_receipt = args.latest.with_name(f'checkpoint-{state["step"]:06}.json')
+    for path, ref in ((baseline, baseline_receipt), (args.latest, latest_receipt)):
+        verify(path, read(ref)["sha256"])
+    evaluation_receipts = [RUNS / entry["checkpoint"] for entry in state["history"]]
+    evaluation_receipts = [path.with_name(f"checkpoint-{int(path.stem.split('-')[-1]):06}.json")
+                           for path in evaluation_receipts]
+    aggregate = [*audit_files, audit_command, frozen_files[0], out / "export.json",
+                 *evaluation_receipts, *fit_files]
+    # Include first-update evidence from the original one-step attempt and
+    # aggregate fit summaries from any parent attempts in this lineage.
+    for path in evaluation_receipts:
+        for name in ("fit.json", "runtime.json", "updates.jsonl", "command.json"):
+            file = path.parent / name
+            if file.is_file():
+                aggregate.append(file)
+    review = out / "review.tar.gz"
+    pack(review, list(dict.fromkeys(aggregate)))
+    recovery = out / "PRIVATE-recovery.tar.gz"
+    pack(recovery, list(dict.fromkeys([*aggregate, *frozen_files, baseline, selected,
+                                      args.latest, handoff, warm_start, *sorted(tokenizer.iterdir())])))
+    write(out / "bundle-index.json", dict(review_sha256=sha(review), private_recovery_sha256=sha(recovery),
+                                         latest=under_home(args.latest), selected=under_home(selected),
+                                         audit=under_home(args.audit), frozen=under_home(args.frozen)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--attempt", required=True)
+    parser.add_argument("--project-sha", required=True)
+    parser.add_argument("stage", choices=("audit", "acquire", "prepare", "freeze", "restore",
+                                          "restore-clips", "fit", "bundle", "final-test"))
+    for name in ("checkpoint", "archive", "clips", "candidates", "gate", "frozen", "audit", "resume",
+                 "latest", "recovery"):
+        parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--stop", type=int)
+    parser.add_argument("--authorized", action="store_true")
+    args = parser.parse_args()
+    if not Path("/kaggle/input").is_dir():
+        parser.error("This experiment is intended to run in Kaggle")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{5,63}", args.attempt):
+        parser.error("Use a unique 6–64 character attempt identifier")
+    if not re.fullmatch("[0-9a-f]{40}", args.project_sha) or head(ROOT) != args.project_sha:
+        parser.error("Expected the exact user-pushed project SHA")
+    required = {
+        "audit": ("checkpoint",), "acquire": ("archive",), "prepare": ("archive", "clips"),
+        "freeze": ("candidates", "gate"), "restore": ("recovery",),
+        "restore-clips": ("archive", "clips", "frozen"),
+        "fit": ("audit", "frozen", "clips", "stop"), "bundle": ("audit", "frozen", "latest"),
+        "final-test": ("audit", "frozen", "clips", "latest"),
+    }
+    for option in required[args.stage]:
+        if getattr(args, option) is None:
+            parser.error(f"{args.stage} requires --{option.replace('_', '-')}")
+    if not args.authorized:
+        parser.error("Explicit authorization for this stage is required")
+    out = RUNS / args.attempt / args.stage
+    out.mkdir(parents=True, exist_ok=False)
+    write(out / "command.json", dict(args=sys.argv[1:], project_commit=head(ROOT), seed=CFG["seed"],
+                                    icefall_revision=CFG["icefall_revision"]))
+    print(f"Evidence directory {out}", flush=True)
+
+    if args.stage == "acquire":
+        if not args.archive.is_file():
+            if args.archive != HOME / "cache" / DATASET["filename"]:
+                raise ValueError("Mounted CV27 archive is missing")
+            args.archive.parent.mkdir(parents=True, exist_ok=True)
+        acquire(args.archive, sys.stdin.readline().rstrip("\r\n"), out / "acquisition.json")
+    elif args.stage == "restore":
+        manifest = restore(args.recovery)
+        write(out / "restore.json", dict(recovery_sha256=sha(args.recovery), files=manifest))
+    elif args.stage == "freeze":
+        freeze(args.candidates, args.gate, out)
+    elif args.stage == "bundle":
+        bundle(args, out)
+    elif args.stage == "restore-clips":
+        from fit import load_frozen
+        verify(args.archive, DATASET["archive_sha256"])
+        expected = {row["source_id"]: row["original_sha256"]
+                    for split in CFG["data"]["split_members"]
+                    for row in load_frozen(args.frozen, split)}
+        missing = {name for name in expected if not (args.clips / name).is_file()}
+        if missing:
+            found = extract(args.archive, missing, args.clips,
+                            time.monotonic() + CFG["data"]["preparation_seconds"])
+            if found != missing:
+                raise ValueError("Pinned archive is missing frozen clips")
+        for name, digest in expected.items():
+            verify(args.clips / name, digest)
+        write(out / "restore-clips.json", dict(verified_clips=len(expected), extracted=len(missing)))
+    else:
+        from fit import Frontend, best_of, fingerprint, load_frozen, load_state, measure, runtime, train
+        from recognition import Recipe, initialize, persian_tokenizer, strict
+
+        sp, _ = persian_tokenizer()
+        if args.stage == "prepare":
+            prepare(args.archive, args.clips, out, sp)
+            return
+        env = runtime()
+        recipe = Recipe(ICE)
+        if args.stage == "audit":
+            artifact = initialize(recipe, args.checkpoint, out)
+            write(out / "audit.json", dict(project_commit=head(ROOT), icefall_revision=CFG["icefall_revision"],
+                  config_sha256=sha(ROOT / "configs/surt_cv27_phase1/phase1.json"),
+                  source_sha256=CFG["source_sha256"], checkpoint_sha256=BASE["assets"]["exp/surt_base/pretrained.pt"],
+                  warm_start_sha256=sha(artifact), environment=env, model_args=CFG["base_args"]))
+        else:
+            warm_start = certification(args.audit)
+            identity = fingerprint(args.frozen, head(ROOT), sha(warm_start))
+            frontend = Frontend(args.clips)
+            if args.stage == "fit":
+                if args.resume is not None:
+                    parent = load_state(args.resume, identity)
+                    verify(args.resume, read(args.resume.with_name(f'checkpoint-{parent["step"]:06}.json'))["sha256"])
+                    del parent
+                train(recipe, frontend, args.frozen, sp, out, identity=identity, warm_start=warm_start,
+                      resume=args.resume, stop=args.stop, checkpoint_root=RUNS)
+            else:
+                state = load_state(args.latest, identity)
+                winner = best_of(state["history"])
+                if state["step"] != CFG["training"]["max_steps"] or winner is None:
+                    raise ValueError("Finish the planned validation selection before the one-time final test")
+                selected = RUNS / winner["checkpoint"]
+                verify(selected, read(selected.with_name(f'checkpoint-{winner["step"]:06}.json'))["sha256"])
+                model = recipe.single().cuda()
+                strict(model, load_state(selected, identity)["model"])
+                test = load_frozen(args.frozen, "test")
+                scores = measure(model, recipe, frontend, test, sp,
+                                 time.monotonic() + CFG["training"]["session_seconds"])
+                write(out / "final-test.json", dict(selected=winner, test=scores, identity=identity))
+
+
+if __name__ == "__main__":
+    main()

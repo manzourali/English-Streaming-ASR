@@ -1,0 +1,291 @@
+"""Bounded FP32 training, checkpoint selection and opt-in final scoring."""
+import hashlib
+import math
+from pathlib import Path
+import random
+import shutil
+import time
+
+import k2
+import kaldifeat
+import torch
+from torch.nn.utils.rnn import pad_sequence
+
+from corpus import waveform
+from phase_common import CFG, CONFIG_PATH, FA_PIN, ROOT, atomic, normalize_text, read, rows, sha, verify, write
+from recognition import strict
+from streaming_asr.metrics.asr import _edit_distance
+
+FIT = CFG["training"]
+
+
+def runtime():
+    import ctypes
+    from importlib.metadata import version
+    import platform
+    import sys
+
+    if (sys.version_info[:3] != (3, 12, 10) or torch.version.cuda != "12.1"
+            or not torch.cuda.is_available() or torch.cuda.device_count() != 1):
+        raise RuntimeError("Expected Python 3.12.10 and one CUDA 12.1 GPU")
+    versions = {}
+    for relative in ("configs/surt_base/requirements-kaggle.txt",
+                     "configs/surt_cv27_phase1/requirements-extra.txt"):
+        for line in (ROOT / relative).read_text().splitlines():
+            if line and not line.startswith("#"):
+                name, expected = line.split("==")
+                versions[name] = version(name)
+                if versions[name] != expected:
+                    raise RuntimeError(f"Environment drift: {name} requires {expected}")
+    ctypes.CDLL("libnvrtc.so.12")
+    torch.set_num_threads(1)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    random.seed(CFG["seed"])
+    torch.manual_seed(CFG["seed"])
+    return dict(python=sys.version, platform=platform.platform(), gpu=torch.cuda.get_device_name(0),
+                gpu_memory_bytes=torch.cuda.get_device_properties(0).total_memory, precision="float32",
+                versions=versions)
+
+
+class Frontend:
+    def __init__(self, clips):
+        self.clips = clips
+        options = kaldifeat.FbankOptions()
+        options.device = torch.device("cpu")
+        options.frame_opts.samp_freq = 16000
+        options.frame_opts.frame_length_ms = 25
+        options.frame_opts.frame_shift_ms = 10
+        options.frame_opts.dither = 0
+        options.frame_opts.snip_edges = False
+        options.mel_opts.num_bins = 80
+        options.mel_opts.high_freq = -400
+        self.fbank = kaldifeat.Fbank(options)
+        self.options = str(options)
+
+    def batch(self, records):
+        waveforms = []
+        for record in records:
+            name = record["source_id"]
+            if Path(name).name != name or not name.endswith(".mp3"):
+                raise ValueError("Invalid frozen manifest clip path")
+            path = verify(self.clips / name, record["original_sha256"])
+            data, facts = waveform(path)
+            if data is None or facts["waveform_sha256"] != record["waveform_sha256"]:
+                raise ValueError("Decoded audio differs from the frozen manifest")
+            waveforms.append(torch.from_numpy(data))
+        features = self.fbank(waveforms)
+        x = pad_sequence(features, batch_first=True, padding_value=math.log(1e-10)).to("cuda")
+        lengths = torch.tensor([f.shape[0] for f in features], device="cuda")
+        if x.shape[-1] != 80 or not torch.isfinite(x).all().item():
+            raise ValueError("Invalid log-Mel features")
+        return x, lengths
+
+
+def losses(model, x, lengths, records):
+    labels = k2.RaggedTensor([row["labels"] for row in records]).to(x.device)
+    simple, pruned = model(x=x, x_lens=lengths, y=labels, prune_range=FIT["prune_range"],
+                           am_scale=FIT["am_scale"], lm_scale=FIT["lm_scale"])
+    combined = FIT["simple_scale"] * simple + pruned
+    if not torch.stack((simple, pruned, combined)).isfinite().all().item():
+        raise FloatingPointError("Nonfinite enabled RNN-T loss")
+    return combined, dict(simple=simple.item(), pruned=pruned.item(), combined=combined.item())
+
+
+def batch_at(records, step, epoch_cache):
+    size = FIT["batch_clips"]
+    batches = math.ceil(len(records) / size)
+    epoch, offset = divmod(step, batches)
+    if epoch not in epoch_cache:
+        order = list(range(len(records)))
+        random.Random(CFG["seed"] + epoch).shuffle(order)
+        epoch_cache.clear()
+        epoch_cache[epoch] = order
+    order = epoch_cache[epoch][offset * size:(offset + 1) * size]
+    return [records[i] for i in order]
+
+
+def update(model, optimizer, frontend, batch, step, prove_update):
+    model.train()
+    for module in model.modules():
+        if hasattr(module, "batch_count"):
+            module.batch_count = step
+    optimizer.zero_grad(set_to_none=True)
+    x, lengths = frontend.batch(batch)
+    combined, values = losses(model, x, lengths, batch)
+    (combined / len(batch)).backward()
+    grads = [parameter for parameter in model.parameters() if parameter.grad is not None]
+    norm = torch.nn.utils.clip_grad_norm_(grads, FIT["clip_grad_norm"], error_if_nonfinite=True).item()
+    if not 0 < norm:
+        raise FloatingPointError("Empty or zero gradient")
+    proof = None
+    if prove_update:
+        name, parameter = next((name, p) for name, p in model.named_parameters()
+                               if p.grad is not None and torch.count_nonzero(p.grad).item())
+        before = parameter.detach().clone()
+    optimizer.step()
+    if prove_update:
+        maximum = (parameter.detach() - before).abs().max().item()
+        if not math.isfinite(maximum) or maximum <= 0:
+            raise FloatingPointError("Optimizer step did not produce the required finite update")
+        proof = dict(parameter=name, max_absolute_change=maximum)
+    return dict(step=step, loss_sums=values, utterances=len(batch), finite_gradient_norm=norm,
+                parameters_with_gradient=len(grads), parameter_update=proof,
+                batch_sha256=hashlib.sha256("\n".join(row["original_sha256"] for row in batch).encode()).hexdigest())
+
+
+@torch.inference_mode()
+def measure(model, recipe, frontend, records, sp, deadline):
+    model.eval()
+    errors = dict(word_errors=0, reference_words=0, character_errors=0, reference_characters=0)
+    totals = dict(simple=0.0, pruned=0.0, combined=0.0)
+    reserved_emissions = 0
+    start = time.monotonic()
+    for row in records:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Held-out evaluation exceeded its time budget")
+        x, lengths = frontend.batch([row])
+        _, values = losses(model, x, lengths, [row])
+        for key in totals:
+            totals[key] += values[key]
+        encoded, output_lengths = model.encoder(x, lengths)
+        encoded = encoded[:, :output_lengths.item()]
+        if not encoded.isfinite().all().item() or encoded.shape[1] == 0:
+            raise FloatingPointError("Invalid held-out encoder output")
+        ids = recipe.greedy(model, encoded, max_sym_per_frame=FIT["decode_max_symbols_per_frame"])
+        reserved_emissions += ids.count(1)
+        hyp = normalize_text(sp.decode(ids))
+        ref = row["text_normalized"]
+        errors["word_errors"] += _edit_distance(ref.split(), hyp.split())
+        errors["reference_words"] += len(ref.split())
+        ref_chars, hyp_chars = list("".join(ref.split())), list("".join(hyp.split()))
+        errors["character_errors"] += _edit_distance(ref_chars, hyp_chars)
+        errors["reference_characters"] += len(ref_chars)
+    return dict(**errors, wer=errors["word_errors"] / errors["reference_words"],
+                cer=errors["character_errors"] / errors["reference_characters"],
+                mean_loss_per_utterance={key: total / len(records) for key, total in totals.items()},
+                utterances=len(records), sos_eos_id_emissions=reserved_emissions,
+                elapsed_seconds=time.monotonic() - start)
+
+
+def load_frozen(path, split):
+    receipt = read(path / "frozen.json")
+    if receipt["gate"] != "APPROVED" or receipt["tokenizer_sha256"] != FA_PIN["sha256"]:
+        raise ValueError("Approved frozen split with the pinned Persian tokenizer is required")
+    return rows(verify(path / f"{split}.jsonl", receipt["manifests"][split]))
+
+
+def fingerprint(frozen, project_commit, warm_start_digest):
+    return dict(project_commit=project_commit, config_sha256=sha(CONFIG_PATH),
+                icefall_revision=CFG["icefall_revision"], frozen_sha256=sha(frozen / "frozen.json"),
+                warm_start_sha256=warm_start_digest, tokenizer_sha256=FA_PIN["sha256"])
+
+
+def load_state(path, expected=None):
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if expected is not None and state["identity"] != expected:
+        raise ValueError("Resume contract mismatch (code, config, tokenizer, corpus or warm start)")
+    return state
+
+
+def best_of(history):
+    return min((entry for entry in history if entry["step"] > 0),
+               key=lambda entry: (entry["validation"]["wer"], entry["validation"]["cer"], entry["step"]),
+               default=None)
+
+
+def optimizer_step(optimizer):
+    return max((int(item["step"].item()) for item in optimizer.state.values()), default=0)
+
+
+def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, stop, checkpoint_root):
+    env = runtime()
+    started = time.monotonic()
+    deadline = started + FIT["session_seconds"]
+    if not 1 <= stop <= FIT["max_steps"]:
+        raise ValueError("Invalid absolute optimizer-step ceiling")
+    train_records = load_frozen(frozen, "train")
+    validation = load_frozen(frozen, "validation")
+    model = recipe.single().cuda()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=FIT["lr"], weight_decay=FIT["weight_decay"])
+    write(out / "runtime.json", dict(**env, feature_options=frontend.options, identity=identity,
+                                    seed=CFG["seed"], training=FIT))
+    history, training_totals = [], dict(simple=0.0, pruned=0.0, combined=0.0, utterances=0)
+    if resume:
+        state = load_state(resume, identity)
+        strict(model, state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        random.setstate(state["python_rng"])
+        torch.set_rng_state(state["torch_rng"])
+        torch.cuda.set_rng_state(state["cuda_rng"])
+        start = state["step"]
+        if not start < stop or not optimizer.state or optimizer_step(optimizer) != start:
+            raise ValueError("Resume requires an updated checkpoint and a greater target step")
+        history, training_totals = state["history"], state["training_totals"]
+        resume_evidence = dict(parent_sha256=sha(resume), restored_step=start,
+                               restored_optimizer_entries=len(optimizer.state),
+                               optimizer_step_before_update=optimizer_step(optimizer), rng_restored=True)
+        del state
+    else:
+        start, resume_evidence = 0, None
+        strict(model, load_state(warm_start)["model"])
+
+    def save(step):
+        if shutil.disk_usage(out).free < FIT["min_free_bytes"]:
+            raise OSError("Working disk is below the checkpoint reserve")
+        path = out / f"step-{step:06}.pt"
+        validation_result = measure(model, recipe, frontend, validation, sp,
+                                    min(deadline, time.monotonic() + FIT["eval_seconds"]))
+        entry = dict(step=step, validation=validation_result,
+                     checkpoint=path.relative_to(checkpoint_root).as_posix())
+        history.append(entry)
+        state = dict(step=step, identity=identity, history=history,
+                     model=model.state_dict(), optimizer=optimizer.state_dict(),
+                     python_rng=random.getstate(), torch_rng=torch.get_rng_state(),
+                     cuda_rng=torch.cuda.get_rng_state(), training_totals=training_totals)
+        atomic(path, lambda stream: torch.save(state, stream))
+        loaded = load_state(path, identity)
+        reload_model = recipe.single()
+        strict(reload_model, loaded["model"])
+        if any(not torch.equal(loaded["model"][key], value.detach().cpu())
+               for key, value in state["model"].items()):
+            raise ValueError("Strict serialized state round-trip differs")
+        # Reload construction must not affect uninterrupted training RNG.
+        random.setstate(state["python_rng"])
+        torch.set_rng_state(state["torch_rng"])
+        torch.cuda.set_rng_state(state["cuda_rng"])
+        write(out / f"checkpoint-{step:06}.json", dict(**entry, sha256=sha(path), strict_reload=True))
+        return path
+
+    torch.cuda.reset_peak_memory_stats()
+    latest = save(0) if not resume else resume
+    step, epoch_cache, first = start, {}, None
+    with (out / "updates.jsonl").open("x") as log:
+        import json
+        while step < stop and time.monotonic() < deadline:
+            step += 1
+            batch = batch_at(train_records, step - 1, epoch_cache)
+            event = update(model, optimizer, frontend, batch, step, prove_update=step == start + 1)
+            if first is None:
+                event["optimizer_step_after_update"] = optimizer_step(optimizer)
+                if event["optimizer_step_after_update"] != step:
+                    raise ValueError("Optimizer step counter failed to advance")
+                first = event
+            for key, value in event["loss_sums"].items():
+                training_totals[key] += value
+            training_totals["utterances"] += event["utterances"]
+            log.write(json.dumps(event, allow_nan=False) + "\n")
+            log.flush()
+            if step in FIT["checkpoints"] or step == stop:
+                latest = save(step)
+    torch.cuda.synchronize()
+    utterances = training_totals["utterances"]
+    best = best_of(history)
+    write(out / "fit.json", dict(status="REVIEW_REQUIRED", requested_step=stop, optimizer_steps=step,
+          durable_optimizer_step=history[-1]["step"], latest_checkpoint=latest.relative_to(checkpoint_root).as_posix(),
+          history=history, selected=best, baseline=history[0], resume=resume_evidence, first_update=first,
+          mean_train_loss_per_utterance=({key: training_totals[key] / utterances
+                                          for key in ("simple", "pruned", "combined")} if utterances else None),
+          train_utterances_processed=utterances, elapsed_seconds=time.monotonic() - started,
+          peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(),
+          peak_gpu_reserved_bytes=torch.cuda.max_memory_reserved()))

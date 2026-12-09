@@ -1,0 +1,109 @@
+# SURT 2.0 فارسی | اجرای آموزش تک‌گویندهٔ CV27 در Kaggle
+
+[Notebook 18](../notebooks/18_persian_surt_cv27_phase1_kaggle.ipynb) · [تنظیمات پین‌شده](../configs/surt_cv27_phase1/phase1.json)
+
+وضعیت ۲۰۲۶-۱۲-۰۹: پیاده‌سازی و ممیزی ایستا. **Gate داده OPEN است.** پذیرش فاز به شواهد اجرای مجاز و بازبینی کاربر متکی است. Notebook 18 در سشن تازه از checkout، BPE داخل ریپو و checkpoint رسمی Base شروع می‌کند. مسیر ادامه با بستهٔ بازیابی خودش کار می‌کند.
+
+## مدل و ممیزی انتقال
+
+مقاله بازشناس را نخست با گفتار تک‌گویندهٔ LibriSpeech آموزش داد و سپس وزن آن را وارد SURT کرد. این فاز همان وظیفهٔ تک‌گوینده را برای فارسی اجرا می‌کند و بازشناس را با وزن‌های SURT Base منتشرشده، یعنی وزن‌هایی که مرحلهٔ آموزش انگلیسی روی مخلوط‌ها را هم پشت سر گذاشته‌اند، مقداردهی می‌کند. ورودی ویژگی تمیز مستقیماً وارد encoder می‌شود. [مقاله، بخش‌های IV و VI-D](https://arxiv.org/abs/2306.10559)
+
+- در Icefall پین‌شده، SURT و دستور تک‌گویندهٔ streaming از یک سورس Zipformer استفاده می‌کنند. بدنهٔ AST سه کارخانهٔ encoder، decoder و joiner در دو recipe یکسان است. پیش‌فرض encoder تک‌گوینده ۳۸۴ بعد با لایه‌های `2,4,3,2,4` و feedforwardهای `1024,1024,2048,2048,1024` است. اجرای این فاز از کارخانه‌ها با آرگومان‌های Base استفاده می‌کند: ۲۵۶ بعد، `2,2,2,2,2` لایه، feedforwardهای ۷۶۸، attention بعد ۱۹۲ با ۸ head، downsampling داخلی `1,2,4,8,2`، subsampling خروجی ۴، decoder و joiner بعد ۵۱۲ و context پیش‌بینی ۲. تنظیمات encoder شامل chunk دیکود ۳۲ فریم ورودی و ۴ chunk چپ است. [recipe تک‌گوینده](https://github.com/k2-fsa/icefall/blob/f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1/egs/librispeech/ASR/pruned_transducer_stateless7_streaming/train.py) · [recipe SURT](https://github.com/k2-fsa/icefall/blob/f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1/egs/libricss/SURT/dprnn_zipformer/train.py)
+- مسیر صوت: MP3 رسمی با libsndfile، میانگین کانال و resample چندفازی به ۱۶ kHz، float32 بدون ضریب ۳۲۷۶۸. Kaldifeat فیلترهای log-Mel هشتادبعدی، پنجرهٔ ۲۵ ms، گام ۱۰ ms، dither صفر، `snip_edges=false` و `high_freq=-400`؛ padding ویژگی `log(1e-10)`. I/O ویژگی روی CPU و forward/backward روی یک GPU FP32 بدون TF32. [frontend رسمی Base](https://github.com/k2-fsa/icefall/blob/f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1/egs/libricss/SURT/dprnn_zipformer/pretrained.py)
+- کلاس `Transducer` تک‌گوینده ساده و pruned RNN-T را از k2 محاسبه می‌کند. `prune_range=5`، `lm_scale=0.25` و `am_scale=0`. در این اجرای محدود، ترکیب ثابت `0.5 × simple + pruned` است. AdamW تازه با LR ثابت `1e-4`، weight decay برابر `0.01` و gradient clipping برابر ۵ انتخاب شده است. این انتخاب‌ها جای برنامهٔ warmup ضرایب loss و ScaledAdam/Eden و augmentation recipe اصلی را در این اجرای محدود می‌گیرند. CTC و lossهای چندگوینده در این کلاس وجود ندارند. [سورس loss تک‌گوینده](https://github.com/k2-fsa/icefall/blob/f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1/egs/librispeech/ASR/pruned_transducer_stateless7/model.py)
+- فایل `exp/surt_base/pretrained.pt` از revision مدل `5413ea7aac8d667d36127260ce5fa54253d74270` با هش [پین Base](../configs/surt_base/pins.json) کنترل می‌شود. ممیزی Kaggle کل checkpoint را با شکل، dtype، کلیدها و بارگذاری strict مدل کامل تطبیق می‌دهد. سپس کلیدهای بازشناس را یک‌به‌یک با مدل تک‌گوینده مقایسه می‌کند. هر اختلاف ساختاری اجرا را با `architecture-contract.json` متوقف می‌کند و باید پیش از تغییر سیاست بازبینی شود.
+- هش فارسی `bpe.model` برابر `fa7d926a4cedcb84ce1fc1eecdeb9d108ada7144880b7a9a57ac0b3365f26fd2` و `tokens.txt` برابر `4ea8b93caa043eb15508ba3d2322c8a5a660158cf83da0550d5c5d2e4f64acea` است. کل جدول ۵۰۰ شناسه با ModelProto بررسی شد. blank=0 و sos/eos=1 از نوع user-defined و unk=2 از نوع unknown است. RNN-T طبق recipe از blank برای آغاز context و padding هدف استفاده می‌کند. شناسهٔ ۱ در هدف عادی وارد نمی‌شود. #0 و #1 در جدول انگلیسی شناسه‌های disambiguation خارج از مدل ۵۰۰ قطعه‌ای‌اند. [پین توکنایزر](../configs/surt_tokenizer_swap/phase2.json)
+- تطبیق قطعه و نوع چهار سطر برای هر تانسور وابسته به واژگان می‌دهد: `0→0`، `1→1`، `2→2` و مرز کلمهٔ `▁` از `34→444`. ۴۹۶ سطر دیگر مقداردهی تازه دارند. هفت تانسور شامل embedding، وزن و bias خروجی joiner و وزن و bias هر دو projection سادهٔ AM/LM است. `transfer.json` عدد عناصر منتقل‌شده و تازه را برای هر پارامتر، نگاشت کامل و نتیجهٔ reload ذخیره می‌کند.
+- handoff با نام `persian-recognizer.pt` شامل `model` با پیشوندهای `encoder.`، `decoder.`، `joiner.`، `simple_am_proj.` و `simple_lm_proj.`، SHA checkpoint آموزشی منتخب، آرگومان‌ها، revision و هش BPE است. `export.json` تانسورها و تعداد عناصر و strict reload فایل سریال‌شده را ثبت می‌کند. در ممیزی مقصد، همین وزن‌ها با state کامل یک SURT Base تازه با قرارداد BPE فارسی ترکیب و strict load می‌شوند. سه گروه `mask_encoder.`، `joint_encoder_layer.` و `ctc_output.` فقط در مقصد کامل‌اند و برای آموزش مرحلهٔ بعد تصمیم مستقل می‌خواهند.
+
+## داده، ورودی‌های مفقود و تصمیم gate
+
+MDC نسخهٔ `cv-corpus-27.0-2026-09-11`، locale فارسی `fa` و dataset ID `cmu5xazgy00finq074vaqo1b3` را ارائه می‌کند. API با Secret **Persian_ASR_SURT** پس از اعطای دسترسی حساب و پذیرش شرایط، URL موقت آرشیو را می‌دهد. انتقال جدید یک آرشیو کامل ۱۱٬۲۳۶٬۶۶۰٬۹۵۶ بایتی است. محدودیت قدیمیِ prefix آزمایش پایلوت اعمال نمی‌شود. کل آرشیو و `train.tsv` در برابر پین توکنایزر کنترل می‌شوند. TSV رسمی آموزش ۳۰٬۴۱۱ ردیف دارد. [دیتاشیت فارسی](https://mozilladatacollective.com/datasets/cmu5xazgy00finq074vaqo1b3) · [API دانلود](https://mozilladatacollective.com/api-reference/docs) · [پین آرشیو و train.tsv](../tokenizer_pipeline/configs/tokenizer_config.yaml)
+
+در checkout بررسی‌شده BPE فارسی و انگلیسی حاضرند. آرشیو کامل CV27، checkpoint انگلیسیِ قابل‌بارگذاری، بسته‌های خصوصی اجرای قبلی شامل سه ledger پین‌شدهٔ mini و سایر مواجهه‌ها، و شواهد تأییدشدهٔ gate در دسترس نبودند. اگر آرشیو یا Base خصوصی سالم دارید به ترتیب `ARCHIVE_INPUT` و `BASE_INPUT` را وارد کنید. نوت‌بوک آن‌ها را با هش کنترل می‌کند. برای آرشیو مسیر متصل را روی فایل کامل بگذارید، نه روی خروجی metadata توکنایزر یا cache ناقص پایلوت. فهرست کامل استفاده از داده و شواهد cross-release/صوتی ورودی‌های خصوصی بازبینی هستند و از Secret قابل بازیابی نیستند.
+
+| مانع باز | شاهد مورد نیاز پیش از freeze |
+| --- | --- |
+| سلامت MP3 | اختلاف reported/decoded برای ۶۴ کلیپ اجرای پایلوت و موارد flag‌شدهٔ CV27 را با اندازهٔ منبع، صحت archive/member و decode مستقل تا EOF مقایسه کنید. مشخص کنید اختلاف کدام ردیف به header، padding یا خرابی برمی‌گردد و ردیف‌های مردود را ثبت کنید. |
+| تداوم شناسهٔ CV22/CV27 | مستند قرارداد شناسهٔ ناشناس یا شواهد مستقل برای تعیین هم‌ارزی و حذف موارد نامطمئن از held-out. هر alias مرتبط CV27 را به ledger خصوصی مواجهه اضافه کنید. |
+| کامل‌بودن مواجهه | سه فایل پین‌شدهٔ mini و همهٔ ledgerهای آموزش، تصمیم کیفیت، صوت/inspection و attemptهای مرتبط را با هش ثبت کنید. دریافت metadata صرف برای access سابقهٔ منشأ است. exposureهایی با شناسهٔ ناتمام باید در بازبینی تعیین تکلیف شوند. |
+| تکرار بازکدگذاری یا برش | روی train/dev/test نامزد و صوت مواجهه‌های مرتبط، گزارش fingerprint صوتی مقاوم به تغییر codec و مقایسه با جابه‌جایی زمانی تهیه کنید. روش، آستانه، محدودهٔ بررسی، پوشش صوت قبلی و نتیجهٔ بررسی موارد مرزی را ثبت کنید. خروجی قابل مصرف freeze شناسه‌های ردیف‌های حذف‌شدنی است. هش دقیق فایل و موج در کد کنترل می‌شود و شواهد fingerprint باید جداگانه تهیه و بازبینی شود. |
+| حساب تاریخی انتقال | ledgerها و رسیدهای قدیمی را بازیابی کنید. اگر ناقص ماند، حداقل ۲۶۸٬۱۷۳٬۳۱۳ بایت رزرو ثبت‌شده و محدودیت حسابرسی را با تأیید بازبین حفظ کنید. دریافت جدید شمار بایت و هش مستقل دارد. |
+
+[بازبینی پایلوت و پنج مانع](experiments/surt_pilot_2_review_2026-12-02.md) · [پین ledgerهای mini](../configs/surt_pilot/exposure-inventory-v1.json)
+
+سلول آماده‌سازی یک بار TSVهای رسمی و یک بار کلیپ‌های متناظر را از آرشیو می‌خواند. manifest خصوصی `candidates.jsonl` متن اصلی/نرمال، شناسه و هش‌ها، برچسب BPE، طول اعلامی decoder، تعداد نمونهٔ decode، مدت و دلیل حذف را ثبت می‌کند. نرمال‌سازی همان تبدیل Yeh/Kaf، NFC و فاصلهٔ tokenizer build است. ZWNJ، علائم و متن mixed-script مجاز مطابق ساخت BPE حفظ می‌شوند. صوت، گوینده، متن و دنبالهٔ هدف نامعتبر حذف می‌شوند. محدودیت هر کلیپ ۰٫۵ تا ۲۵ ثانیه و ۲۵۶ قطعهٔ BPE است. تکرار یک متن با صوت و گویندهٔ مستقل مجاز است. تعداد unk و شمار کل برچسب‌ها برای هر split گزارش می‌شوند. [پیاده‌سازی نرمال‌سازی](../tokenizer_pipeline/scripts/normalize_transcripts.py)
+
+تمرین روی ردیف‌های واجد شرایط train است. هیچ ردیفی از dev/test به train جابه‌جا نمی‌شود. پس از حذف موارد بازبینی‌شده و برخوردهای exact، اولویت مالکیت شناسه و هش train سپس dev سپس test است. exposure شناخته‌شده از dev/test حذف می‌شود. validation از اولین حداکثر ۲۵۶ ردیف dev واجد شرایط به ترتیب هش seed و clip نام تشکیل می‌شود. test رسمی واجد شرایط کامل فریز و برای ارزیابی نهایی نگه داشته می‌شود. گزارش `frozen.json` اندازه و مدت اندازه‌گیری‌شده، پوشش unk و SHA هر manifest را ثبت می‌کند.
+
+### قالب تصمیم خصوصی gate
+
+`GATE_JSON` باید کنار فایل‌های شاهد قرار بگیرد. `candidates_sha256` به فایل همان attempt اشاره می‌کند. شناسهٔ ردیف، نام split داخلی و شمارهٔ ردیف دادهٔ TSV از ۱ است، مانند `validation:217`.
+
+```json
+{
+  "decision": "APPROVED",
+  "reviewer": "<reviewer>",
+  "candidates_sha256": "<sha256>",
+  "items": {
+    "mp3_integrity": {
+      "status": "resolved", "decision_note": "<integrity conclusion>",
+      "evidence_file": "mp3-audit.json", "evidence_sha256": "<sha256>"
+    },
+    "cross_release_speakers": {
+      "status": "resolved", "decision_note": "<speaker continuity/alias conclusion>",
+      "evidence_file": "speaker-review.json", "evidence_sha256": "<sha256>"
+    },
+    "prior_exposure": {
+      "status": "resolved", "decision_note": "<exposure inventory conclusion>",
+      "evidence_file": "exposure-review.json", "evidence_sha256": "<sha256>",
+      "ledgers": {
+        "exposure-ledger.json": "<pinned SHA-256>",
+        "inspection-ledger.json": "<pinned SHA-256>",
+        "selection.json": "<pinned SHA-256>",
+        "additional-exposures.json": "<SHA-256 if applicable>"
+      }
+    },
+    "reencoded_trimmed_duplicates": {
+      "status": "resolved", "decision_note": "<fingerprint review conclusion>",
+      "evidence_file": "duplicate-audit.json", "evidence_sha256": "<sha256>"
+    },
+    "historical_transfer": {
+      "status": "accepted_lower_bound", "decision_note": "<historical accounting limitation>",
+      "evidence_file": "transfers.json", "evidence_sha256": "<sha256>",
+      "documented_lower_bound_bytes": 268173313
+    }
+  }
+}
+```
+
+`mp3-audit.json` باید `candidates_sha256` و `exclude_rows` داشته باشد. `duplicate-audit.json` همین دو فیلد به‌علاوهٔ `scope: ["train", "validation", "test", "prior_exposure"]`، `method` و `exposure_ledgers` برابر با map ردیف بالا را لازم دارد. نتیجهٔ فهرست خالیِ حذف فقط با شواهد پوشش کافی معتبر است. ledger تکمیلی یک لیست رکورد JSON با یک یا چند کلید `speaker_hash`، `source_id`، `source_id_sha256`، `original_sha256`، `waveform_sha256` است. scheme گوینده `SHA256(UTF8("cv-client:" + client_id.strip()))` است. برای ledgerهای قدیمی سه هش پین‌شده اجباری است. محتوای خصوصی را در Git یا بستهٔ مرور قرار ندهید.
+
+## نشست تازه و ادامه
+
+1. نوت‌بوک Kaggle خصوصی، یک GPU و اینترنت را آماده کنید. فایل‌های پیاده‌سازی باید در SHA کامل push شده باشند. SHA را وارد کنید. checkout و محیط، ممیزی وزن و دریافت و آماده‌سازی را هر کدام بعد از مجوز مربوط روشن کنید. Python 3.12.10، uv 0.8.22، Torch/torchaudio 2.3.1+cu121، k2 و kaldifeat از freeze Base پین می‌شوند. محیط ایزوله زیر `/tmp` است. مسیر داده و اجرای خصوصی `/kaggle/working/surt-cv27-phase1` است.
+2. سلول ممیزی باید `audit.json` و reload موفق warm start را تولید کند. سپس آماده‌سازی و بررسی داده را انجام دهید. فایل شواهد و receipt gate را قبل از فعال کردن freeze در مسیر خصوصی قرار دهید. اگر شواهد آماده نیست، `data-audit.json` را برای مرور بردارید و آموزش را متوقف نگه دارید.
+3. نوبت اول `STOP_STEP=1` اجرا می‌شود. نتیجهٔ گام صفر و یک روی validation مشترک و update واقعی را بازبینی کنید. بستهٔ مرور و بازیابی را از سلول پایانی بگیرید. برای ادامه یک attempt تازه با `STOP_STEP=500` و `RESUME_PT` گام یک بسازید؛ `AUDIT_DIR` و `FROZEN_DIR` به attempt قبلی اشاره می‌کنند. هر مرحله پوشهٔ خروجی یکتا دارد و اجرای دوبارهٔ یک مرحله با همان شناسه، نتیجهٔ قبلی را جایگزین نمی‌کند.
+4. در نشست تازه برای resume همان SHA و مسیر `PRIVATE-recovery.tar.gz` را تنظیم کنید. از `bundle-index.json` مقدار `latest`، `audit` و `frozen` را با پیشوند ریشهٔ فاز وارد کنید. mount آرشیو CV27 با SHA صحیح یا اخذ دوبارهٔ مجاز، سپس restore و restore-clips. استخراج مجدد مسیر نسبی basename را به clip cache جدید وصل و هش تمام کلیپ‌های فریز‌شده را کنترل می‌کند. resume state، شمار optimizer step، RNG پایتون و Torch/CUDA و ترتیب batch را بازمی‌گرداند. نتیجهٔ restore و اولین update ادامه را در `fit.json` بررسی کنید.
+
+## بودجه و پذیرش
+
+| بخش | بودجه یا شاهد |
+| --- | --- |
+| داده و زمان CPU | آرشیو کامل ۱۰٫۴۶ GiB، deadline دریافت ۲ ساعت. استخراج سه split رسمی فقط برای manifestهای همین کار، ۴ worker برای بررسی CPU، مهلت آماده‌سازی ۴ ساعت. مدت‌های خط‌خورده و نزدیک آستانه در manifest خصوصی ثبت می‌شوند. |
+| دیسک | پیش از دانلود دست‌کم اندازهٔ آرشیو به‌علاوهٔ ۵ GiB فضای آزاد پس از setup. استخراج در زمان کمبود فضای آزاد ۲ GiB متوقف می‌شود. محیط در filesystem موقت و بستهٔ بازیابی شامل checkpointهاست. اگر فضای working کافی نیست، آرشیو کامل را از mount خصوصیِ مجاز بخوانید. آرشیو ناموفق و cache سابق حفظ می‌شوند. |
+| GPU | یک GPU، FP32، حداکثر ۴ کلیپ در batch، ۵۰۰ update در اجرای اولیه، سقف ۴ ساعت برای هر فراخوان fit و ۳۰ دقیقه برای هر validation. ۵۰۰ گام حداکثر ۲٬۰۰۰ ارائهٔ کلیپ train دارد. تمام train واجد شرایط در pool است و اجرای اول یک epoch کامل را تضمین نمی‌کند. |
+| پذیرش فنی | finite هر دو loss و norm گرادیان، تغییر غیرصفر یک پارامتر با gradient واقعی، strict reload سریال‌شده، یک گام resume در فرایند تازه با شمار optimizer درست. خطای معماری یا nonfinite اجرا را برای بررسی متوقف می‌کند. |
+| شاهد یادگیری | در گام‌های ۰، ۱، ۱۰۰، ۲۵۰ و ۵۰۰ و انتهای هر run مجاز، scorer و greedy Icefall با حداکثر یک نماد در فریم ثابت‌اند. transcript با همان BPE decode و نرمال می‌شود. WER جمع فاصلهٔ ویرایشی کلمات تقسیم بر کلمات مرجع، CER همان نسبت برای کدپوینت‌ها پس از حذف فاصله است. خطاها و اندازهٔ مخرج ثبت می‌شوند. `fit.json` loss آموزش و validation بر حسب utterance، optimizer steps، زمان و peak GPU allocated/reserved را دارد. انتخاب بین گام‌های آموزش‌دیده بر اساس کمترین WER، سپس CER و سپس گام زودتر است. |
+| قضاوت کیفیت | مقایسهٔ ثابت گام صفر و مدل منتخب روی validation واقعی، با شمار خطا و مخرج. پذیرش به بازبینی و معیار کیفیت توافق‌شده وابسته است. پس از پایان سقف گام و تصویب انتخاب، فرمان `final-test` با مسیر آخرین checkpoint، audit، frozen و clips و مجوز جدا، منتخب validation را یک بار روی test رسمی فریز‌شده می‌سنجد. |
+
+در محدودیت زمان یا قطع سشن، آخرین checkpoint دارای `checkpoint-*.json` و SHA معتبر نقطهٔ ادامه است. step نهایی در `fit.json` ممکن است بعد از آخرین step قابل بازیابی باشد. یک فراخوان بعدی پوشهٔ attempt تازه دارد. مرحلهٔ `final-test` همان روش normalization، decoder و loss را به کار می‌برد و برای تصمیم انتخاب checkpoint استفاده نمی‌شود.
+
+## خروجی و حریم داده
+
+فرمان‌ها، SHA پروژه و upstream، محیط، seed، precision، config، هویت manifest و ورودی checkpoint در receiptها ثبت می‌شوند. هر سلول شل با `%%bash` محیط و لاگ مستقل دارد و exit code را حفظ می‌کند. سلول دریافت، Secret را در kernel می‌گیرد و با stdin به subprocess می‌رساند. URL موقت یا توکن به لاگ وارد نمی‌شود.
+
+- `review.tar.gz`: شاخص SHA، خلاصهٔ عمومی داده و اجرای فنی، انتقال/خروجی پارامترها، نتایج validation و آمار optimizer. خروجی‌های طولانی سلول در `logs/<attempt>/` می‌مانند.
+- `PRIVATE-recovery.tar.gz`: بستهٔ بالا به‌همراه warm start، baseline، منتخب و آخرین training checkpoint، state optimizer/RNG، tokenizer، handoff و manifestهای خصوصی در مسیرهای نسبی اصلی. آرشیو رسمی/کلیپ‌ها و شواهد خام gate جداگانه با شرایط MDC نگهداری می‌شوند. هر دو SHA در `bundle-index.json` هستند. [راهنمای آرتیفکت‌ها](KAGGLE_SURT_ARTIFACTS_FA.md)
+
+ممیزی محلی شامل سورس واقعی Icefall در revision پین‌شده، قرارداد هدف و loss، هش و شناسهٔ کامل هر BPE، JSON نوت‌بوک و syntax پایتون و هر سلول شل بود. دریافت پیکره، نصب در Kaggle، decode صوت، بارگذاری checkpoint، تست، آموزش و بازیابی عملی در این تحویل اجرا نشده‌اند. برای شروع، SHA پوش‌شده، مجوز مرحله‌ای و دسترسی داده لازم است. برای freeze و آموزش، receipt و شواهد پنج مورد بالا نیز لازم‌اند.
