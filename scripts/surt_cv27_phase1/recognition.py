@@ -88,11 +88,14 @@ class Recipe:
         self.upstream = upstream
         self.transducer = import_file("cv27_icefall_transducer", icefall / SINGLE / "model.py").Transducer
         self.greedy = import_file("cv27_icefall_search", icefall / DECODE).greedy_search
-        parser = argparse.ArgumentParser()
+        parser = argparse.ArgumentParser(allow_abbrev=False)
         upstream.add_model_arguments(parser)
+        # Icefall registers the decoder context in its training parser, outside
+        # add_model_arguments(). The Phase 1 config pins that value explicitly.
+        parser.add_argument("--context-size", type=int, required=True)
         self.params = upstream.get_params()
         self.params.update(vars(parser.parse_args(CFG["base_args"])))
-        self.params.update(context_size=2, blank_id=0, unk_id=2, vocab_size=500)
+        self.params.update(blank_id=0, unk_id=2, vocab_size=500)
 
     def single(self):
         p = self.params
