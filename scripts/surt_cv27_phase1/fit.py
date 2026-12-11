@@ -1,5 +1,6 @@
 """Bounded FP32 training, checkpoint selection and opt-in final scoring."""
 import hashlib
+import json
 import math
 from pathlib import Path
 import random
@@ -11,7 +12,7 @@ import kaldifeat
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
-from corpus import TECHNICAL_GATE, frozen_receipt, waveform
+from corpus import EPOCH_GATE, TECHNICAL_GATE, frozen_receipt, waveform
 from phase_common import CFG, CONFIG_PATH, FA_PIN, ROOT, atomic, normalize_text, rows, sha, verify, write
 from recognition import strict
 from streaming_asr.metrics.asr import _edit_distance
@@ -92,9 +93,13 @@ def losses(model, x, lengths, records):
     return combined, dict(simple=simple.item(), pruned=pruned.item(), combined=combined.item())
 
 
+def epoch_steps(utterances):
+    return math.ceil(utterances / FIT["batch_clips"])
+
+
 def batch_at(records, step, epoch_cache):
     size = FIT["batch_clips"]
-    batches = math.ceil(len(records) / size)
+    batches = epoch_steps(len(records))
     epoch, offset = divmod(step, batches)
     if epoch not in epoch_cache:
         order = list(range(len(records)))
@@ -170,7 +175,7 @@ def measure(model, recipe, frontend, records, sp, deadline):
 
 def load_frozen(path, split):
     receipt = frozen_receipt(path)
-    if receipt["gate"] == TECHNICAL_GATE and split == "test":
+    if receipt["gate"] != "APPROVED" and split == "test":
         raise ValueError("The test manifest is reserved for the approved quality protocol")
     return rows(verify(path / f"{split}.jsonl", receipt["manifests"][split]))
 
@@ -201,17 +206,26 @@ def optimizer_step(optimizer):
 def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, stop, checkpoint_root):
     env = runtime()
     started = time.monotonic()
-    deadline = started + FIT["session_seconds"]
-    if not 1 <= stop <= FIT["max_steps"]:
-        raise ValueError("Invalid absolute optimizer-step ceiling")
     data = frozen_receipt(frozen)
     train_records = load_frozen(frozen, "train")
+    one_epoch = data["gate"] == EPOCH_GATE
+    deadline = math.inf if one_epoch else started + FIT["session_seconds"]
+    if one_epoch:
+        if stop is not None or not train_records or len(train_records) != data["selected"]["train"]["clips"]:
+            raise ValueError("A first epoch uses the verified training manifest to determine its step count")
+        stop = epoch_steps(len(train_records))
+    elif stop is None or not 1 <= stop <= FIT["max_steps"]:
+        raise ValueError("Invalid absolute optimizer-step ceiling")
+    if data["gate"] == TECHNICAL_GATE and (stop != 1 or resume is not None):
+        raise ValueError("Technical freeze permits exactly one optimizer step from warm-start, without resume")
     validation = load_frozen(frozen, "validation")
     model = recipe.single().cuda()
     optimizer = torch.optim.AdamW(model.parameters(), lr=FIT["lr"], weight_decay=FIT["weight_decay"])
     write(out / "runtime.json", dict(**env, feature_options=frontend.options, identity=identity,
-                                    seed=CFG["seed"], training=FIT))
-    history, training_totals = [], dict(simple=0.0, pruned=0.0, combined=0.0, utterances=0)
+                                    seed=CFG["seed"], training=FIT, requested_step=stop,
+                                    session_seconds_limit=None if one_epoch else FIT["session_seconds"]))
+    print(f"Training target: {stop} updates from {len(train_records):,} eligible train clips", flush=True)
+    history, training_totals = [], dict(simple=0.0, pruned=0.0, combined=0.0, utterances=0, update_seconds=0.0)
     if resume:
         state = load_state(resume, identity)
         strict(model, state["model"])
@@ -223,6 +237,8 @@ def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, st
         if not start < stop or not optimizer.state or optimizer_step(optimizer) != start:
             raise ValueError("Resume requires an updated checkpoint and a greater target step")
         history, training_totals = state["history"], state["training_totals"]
+        if one_epoch and training_totals["utterances"] != start * FIT["batch_clips"]:
+            raise ValueError("Resume cursor does not match the first epoch's processed clips")
         resume_evidence = dict(parent_sha256=sha(resume), restored_step=start,
                                restored_optimizer_entries=len(optimizer.state),
                                optimizer_step_before_update=optimizer_step(optimizer), rng_restored=True)
@@ -256,17 +272,23 @@ def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, st
         torch.set_rng_state(state["torch_rng"])
         torch.cuda.set_rng_state(state["cuda_rng"])
         write(out / f"checkpoint-{step:06}.json", dict(**entry, sha256=sha(path), strict_reload=True))
+        print(f"Checkpoint {step}/{stop} saved | validation WER {validation_result['wer']:.2%}"
+              f" | CER {validation_result['cer']:.2%}", flush=True)
         return path
 
     torch.cuda.reset_peak_memory_stats()
     latest = save(0) if not resume else resume
     step, epoch_cache, first = start, {}, None
     with (out / "updates.jsonl").open("x") as log:
-        import json
         while step < stop and time.monotonic() < deadline:
             step += 1
             batch = batch_at(train_records, step - 1, epoch_cache)
+            update_start = time.monotonic()
             event = update(model, optimizer, frontend, batch, step, prove_update=step == start + 1)
+            if one_epoch:
+                torch.cuda.synchronize()
+                event["update_seconds"] = time.monotonic() - update_start
+                training_totals["update_seconds"] += event["update_seconds"]
             if first is None:
                 event["optimizer_step_after_update"] = optimizer_step(optimizer)
                 if event["optimizer_step_after_update"] != step:
@@ -277,14 +299,25 @@ def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, st
             training_totals["utterances"] += event["utterances"]
             log.write(json.dumps(event, allow_nan=False) + "\n")
             log.flush()
-            if step in FIT["checkpoints"] or step == stop:
+            if one_epoch and (step % FIT["epoch_progress_interval"] == 0 or step == stop):
+                mean = training_totals["update_seconds"] / step
+                print(f"Step {step}/{stop} | train clips {training_totals['utterances']:,}"
+                      f" | mean train batch {mean:.3f}s | remaining train batches ~{(stop - step) * mean / 60:.1f}min",
+                      flush=True)
+            periodic = (step % FIT["epoch_checkpoint_interval"] == 0
+                        or step == FIT["epoch_progress_interval"]) if one_epoch else step in FIT["checkpoints"]
+            if periodic or step == stop:
                 latest = save(step)
     torch.cuda.synchronize()
     utterances = training_totals["utterances"]
+    if one_epoch and (step != stop or utterances != len(train_records)):
+        raise ValueError("The first epoch did not cover every eligible training clip exactly once")
     best = best_of(history)
     write(out / "fit.json", dict(status="REVIEW_REQUIRED", data_gate=data["gate"],
           quality_gate=data.get("quality_gate", data["gate"]), data_limitations=data.get("limitations", []),
           requested_step=stop, optimizer_steps=step,
+          first_epoch_complete=one_epoch, eligible_train_utterances=len(train_records),
+          update_seconds=training_totals["update_seconds"] if one_epoch else None,
           durable_optimizer_step=history[-1]["step"], latest_checkpoint=latest.relative_to(checkpoint_root).as_posix(),
           history=history, selected=best, baseline=history[0], resume=resume_evidence, first_update=first,
           mean_train_loss_per_utterance=({key: training_totals[key] / utterances

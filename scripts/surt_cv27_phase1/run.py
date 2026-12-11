@@ -10,7 +10,7 @@ import sys
 import tarfile
 import time
 
-from corpus import DATASET, TECHNICAL_GATE, acquire, extract, freeze, frozen_receipt, prepare
+from corpus import DATASET, EPOCH_GATE, TECHNICAL_GATE, acquire, extract, freeze, frozen_receipt, prepare
 from phase_common import BASE, CFG, FA, ROOT, atomic, head, read, sha, verify, write
 
 HOME = Path("/kaggle/working/surt-cv27-phase1")
@@ -83,12 +83,24 @@ def certification(audit):
 
 
 def bundle(args, out):
-    from fit import best_of, fingerprint, load_state
+    from fit import best_of, epoch_steps, fingerprint, load_state
     from recognition import Recipe, export
 
     warm_start = certification(args.audit)
+    data = frozen_receipt(args.frozen)
     identity = fingerprint(args.frozen, head(ROOT), sha(warm_start))
     state = load_state(args.latest, identity)
+    scope = {}
+    if data["gate"] == EPOCH_GATE:
+        expected_clips = data["selected"]["train"]["clips"]
+        if (state["step"] != epoch_steps(expected_clips)
+                or state["training_totals"]["utterances"] != expected_clips):
+            raise ValueError("Finish the first epoch before exporting experimental weights")
+        scope = dict(data_gate=data["gate"], quality_gate=data["quality_gate"],
+                     use="experimental_handoff", completed_train_utterances=expected_clips,
+                     limitations=data["limitations"])
+    latest_receipt = args.latest.with_name(f'checkpoint-{state["step"]:06}.json')
+    verify(args.latest, read(latest_receipt)["sha256"])
     best = best_of(state["history"])
     if best is None:
         raise ValueError("No updated checkpoint has completed validation")
@@ -101,13 +113,14 @@ def bundle(args, out):
     coverage = {}
 
     def save(stream):
-        coverage.update(export(recipe, sha(selected), selected_state["model"], stream))
+        coverage.update(export(recipe, sha(selected), selected_state["model"], stream, scope=scope))
 
     atomic(handoff, save)
     from recognition import strict
     strict(recipe.single(), load_state(handoff)["model"])
     write(out / "export.json", dict(**coverage, serialized_export_strict_reload=True,
-                                    selected=best, handoff_sha256=sha(handoff), identity=identity))
+                                    selected=best, handoff_sha256=sha(handoff), identity=identity,
+                                    scope=scope))
     tokenizer = out / "tokenizer"
     tokenizer.mkdir()
     for name in ("bpe.model", "tokens.txt"):
@@ -117,8 +130,7 @@ def bundle(args, out):
     audit_command = args.audit / "command.json"
     frozen_files = [args.frozen / name for name in
                     ("frozen.json", "train.jsonl", "validation.jsonl", "test.jsonl", "exclusions.jsonl")]
-    frozen_receipt = read(frozen_files[0])
-    for split, expected in frozen_receipt["manifests"].items():
+    for split, expected in data["manifests"].items():
         verify(args.frozen / f"{split}.jsonl", expected)
     fit_files = [args.latest.parent / name for name in
                  ("fit.json", "updates.jsonl", "runtime.json", "command.json")]
@@ -126,9 +138,7 @@ def bundle(args, out):
     # Keep baseline and selected model recoverable as well as the resume cursor.
     baseline = RUNS / state["history"][0]["checkpoint"]
     baseline_receipt = baseline.with_name("checkpoint-000000.json")
-    latest_receipt = args.latest.with_name(f'checkpoint-{state["step"]:06}.json')
-    for path, ref in ((baseline, baseline_receipt), (args.latest, latest_receipt)):
-        verify(path, read(ref)["sha256"])
+    verify(baseline, read(baseline_receipt)["sha256"])
     evaluation_receipts = [RUNS / entry["checkpoint"] for entry in state["history"]]
     evaluation_receipts = [path.with_name(f"checkpoint-{int(path.stem.split('-')[-1]):06}.json")
                            for path in evaluation_receipts]
@@ -148,7 +158,7 @@ def bundle(args, out):
                                       args.latest, handoff, warm_start, *sorted(tokenizer.iterdir())])))
     write(out / "bundle-index.json", dict(review_sha256=sha(review), private_recovery_sha256=sha(recovery),
                                          latest=under_home(args.latest), selected=under_home(selected),
-                                         audit=under_home(args.audit), frozen=under_home(args.frozen)))
+                                         audit=under_home(args.audit), frozen=under_home(args.frozen), scope=scope))
 
 
 def main():
@@ -162,7 +172,8 @@ def main():
         parser.add_argument(f"--{name}", type=Path)
     freeze_mode = parser.add_mutually_exclusive_group()
     freeze_mode.add_argument("--gate", type=Path, help="Approved data gate receipt for the full protocol")
-    freeze_mode.add_argument("--mini-ledgers", type=Path, help="Directory of pinned mini ledgers for a technical one-step freeze")
+    freeze_mode.add_argument("--mini-ledgers", type=Path, help="Directory of pinned mini ledgers")
+    parser.add_argument("--one-epoch", action="store_true", help="Freeze for one complete exploratory CV27 epoch")
     parser.add_argument("--stop", type=int)
     parser.add_argument("--authorized", action="store_true")
     args = parser.parse_args()
@@ -176,7 +187,7 @@ def main():
         "audit": ("checkpoint",), "acquire": ("archive",), "prepare": ("archive", "clips"),
         "freeze": ("candidates",), "restore": ("recovery",),
         "restore-clips": ("archive", "clips", "frozen"),
-        "fit": ("audit", "frozen", "clips", "stop"), "bundle": ("audit", "frozen", "latest"),
+        "fit": ("audit", "frozen", "clips"), "bundle": ("audit", "frozen", "latest"),
         "final-test": ("audit", "frozen", "clips", "latest"),
     }
     for option in required[args.stage]:
@@ -186,14 +197,22 @@ def main():
         parser.error("Explicit authorization for this stage is required")
     if args.stage == "freeze" and args.gate is None and args.mini_ledgers is None:
         parser.error("freeze requires --gate or --mini-ledgers")
-    technical = False
+    if args.one_epoch and (args.stage != "freeze" or args.mini_ledgers is None):
+        parser.error("--one-epoch belongs to freeze with --mini-ledgers")
+    data_gate = None
     if args.stage in ("restore-clips", "fit", "bundle", "final-test"):
-        technical = frozen_receipt(args.frozen)["gate"] == TECHNICAL_GATE
-    if technical:
-        if args.stage in ("bundle", "final-test"):
-            parser.error(f"{args.stage} requires the approved quality gate. Technical checkpoints are under fit/.")
-        if args.stage == "fit" and (args.stop != 1 or args.resume is not None):
+        data_gate = frozen_receipt(args.frozen)["gate"]
+    if args.stage == "final-test" and data_gate != "APPROVED":
+        parser.error("final-test requires the approved quality gate")
+    if args.stage == "bundle" and data_gate == TECHNICAL_GATE:
+        parser.error("One-step technical checkpoints are kept under fit/")
+    if args.stage == "fit":
+        if data_gate == TECHNICAL_GATE and (args.stop != 1 or args.resume is not None):
             parser.error("Technical freeze permits exactly one optimizer step from warm-start, without resume")
+        if data_gate == EPOCH_GATE and args.stop is not None:
+            parser.error("The first-epoch step budget is derived from the training manifest")
+        if data_gate == "APPROVED" and args.stop is None:
+            parser.error("fit with the approved quality gate requires --stop")
     out = RUNS / args.attempt / args.stage
     out.mkdir(parents=True, exist_ok=False)
     write(out / "command.json", dict(args=sys.argv[1:], project_commit=head(ROOT), seed=CFG["seed"],
@@ -210,13 +229,13 @@ def main():
         manifest = restore(args.recovery)
         write(out / "restore.json", dict(recovery_sha256=sha(args.recovery), files=manifest))
     elif args.stage == "freeze":
-        freeze(args.candidates, args.gate, out, mini_ledgers=args.mini_ledgers)
+        freeze(args.candidates, args.gate, out, mini_ledgers=args.mini_ledgers, one_epoch=args.one_epoch)
     elif args.stage == "bundle":
         bundle(args, out)
     elif args.stage == "restore-clips":
         from fit import load_frozen
         verify(args.archive, DATASET["archive_sha256"])
-        splits = ("train", "validation") if technical else CFG["data"]["split_members"]
+        splits = CFG["data"]["split_members"] if data_gate == "APPROVED" else ("train", "validation")
         expected = {row["source_id"]: row["original_sha256"]
                     for split in splits
                     for row in load_frozen(args.frozen, split)}

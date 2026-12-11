@@ -27,6 +27,7 @@ KEYS = ("speaker_hash", "source_id", "source_id_sha256", "original_sha256", "wav
 GATE_ITEMS = ("mp3_integrity", "cross_release_speakers", "prior_exposure",
               "reencoded_trimmed_duplicates", "historical_transfer")
 TECHNICAL_GATE = "TECHNICAL_ONE_STEP"
+EPOCH_GATE = "CV27_FIRST_EPOCH"
 
 
 def digest(value):
@@ -304,15 +305,17 @@ def approved_gate(receipt, candidate_sha256):
 
 def frozen_receipt(path):
     receipt = read(path / "frozen.json")
-    if (receipt["gate"] not in {"APPROVED", TECHNICAL_GATE}
+    if (receipt["gate"] not in {"APPROVED", TECHNICAL_GATE, EPOCH_GATE}
             or receipt["tokenizer_sha256"] != FA_PIN["sha256"]):
         raise ValueError("Frozen split with a supported gate and the pinned Persian tokenizer is required")
     return receipt
 
 
-def freeze(candidates, receipt, out, *, mini_ledgers=None):
+def freeze(candidates, receipt, out, *, mini_ledgers=None, one_epoch=False):
     if (receipt is None) == (mini_ledgers is None):
         raise ValueError("Choose either the approved quality gate or the technical mini ledger directory")
+    if one_epoch and mini_ledgers is None:
+        raise ValueError("The first-epoch protocol requires the pinned mini ledger directory")
     candidate_sha256 = sha(candidates)
     audit = read(candidates.with_name("data-audit.json"))
     if (audit["candidates_sha256"] != candidate_sha256
@@ -323,9 +326,8 @@ def freeze(candidates, receipt, out, *, mini_ledgers=None):
         ledger_dir, ledgers = mini_ledgers, known_pins
         exclusion_ids, integrity_exclusions = set(), set()
         decision = dict(
-            gate=TECHNICAL_GATE,
+            gate=EPOCH_GATE if one_epoch else TECHNICAL_GATE,
             quality_gate="OPEN",
-            optimizer_step_limit=1,
             prior_exposure_scope="Exact speaker, source and audio matches against the three pinned mini ledgers",
             prior_exposure_ledgers=ledgers,
             limitations=[
@@ -335,6 +337,7 @@ def freeze(candidates, receipt, out, *, mini_ledgers=None):
                 "Historical transfer accounting remains incomplete.",
             ],
         )
+        decision["epoch_limit" if one_epoch else "optimizer_step_limit"] = 1
     else:
         gate = approved_gate(receipt, candidate_sha256)
         ledger_dir, ledgers = receipt.parent, gate["items"]["prior_exposure"]["ledgers"]

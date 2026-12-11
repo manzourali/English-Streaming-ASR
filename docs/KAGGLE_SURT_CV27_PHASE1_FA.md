@@ -101,6 +101,36 @@ ALLOW_FIT = True
 
 `AUDIT_DIR` را روی پیش‌فرض تلاش تازه نگه دارید. سلول تنظیمات را اجرا کنید. سپس سلول ۱ برای checkout SHA جدید، سلول ۲ برای رسید ممیزی همان SHA، بخش دوم ۴ برای freeze فنی و سلول ۶ برای update را به‌ترتیب اجرا کنید. محیط، checkpoint انگلیسی موجود و cache کلیپ‌ها در همان سشن بازاستفاده می‌شوند. سلول‌های ۳ و prepare در این مسیر از قبل انجام شده‌اند. بعد از اجرای موفق، `freeze/frozen.json`، `fit/fit.json`، `fit/checkpoint-000001.json` و `fit/step-000001.pt` را در خروجی خصوصی نگه دارید.
 
+## یک epoch و خروجی آزمایشی وزن بازشناس
+
+این مسیر همهٔ کلیپ‌های واجد شرایط `train` را یک بار، با ترتیب قطعی seed و batch حداکثر چهار کلیپ، به بازشناس می‌دهد. اولین epoch از warm start ممیزی‌شدهٔ انگلیسی‌به‌فارسی آغاز می‌شود. checkpoint فنی یک‌گام به‌عنوان شاهد جداگانه حفظ می‌شود. تعداد update از manifest فریز‌شده محاسبه می‌شود. با ۳۰٬۴۱۱ کلیپ تعداد گام‌ها ۷٬۶۰۳ است و حذف‌های `freeze` می‌توانند تعداد واقعی را کاهش دهند.
+
+تداخل‌های دقیق سه ledger پین‌شدهٔ mini از dev و test حذف و جدایی splitهای رسمی دوباره بررسی می‌شود. ارزیابی انتخاب وزن فقط روی validation ثابت انجام می‌شود. رسید `CV27_FIRST_EPOCH` با `quality_gate=OPEN` محدودیت پوشش تاریخچه را ثبت می‌کند. مسیر `final-test` همچنان به gate کامل وابسته است.
+
+در نسخهٔ تازهٔ Notebook 18، سلول تعیین آرشیو و سلول تنظیمات را اجرا کنید. برای استفاده از خروجی نسخهٔ ذخیره‌شده در سشن تازه، آن را با Add Input متصل کنید و `SAVED_PHASE_DIR` را روی مسیر پوشهٔ `surt-cv27-phase1` **داخل همان ورودی** بگذارید. در سشن فعلی این مقدار خالی می‌ماند. تنظیمات نمونه:
+
+```python
+PROJECT_SHA = "<full pushed SHA containing first-epoch support>"
+ATTEMPT_OVERRIDE = "cv27-p1-first-epoch-01"
+PREPARE_ATTEMPT = "cv27-p1-tsv-retry-01"
+ONE_EPOCH = True
+TECHNICAL_ONE_STEP = False
+GATE_JSON = ""
+RESUME_PT = ""
+ALLOW_SETUP = True
+ALLOW_AUDIT = True
+ALLOW_FREEZE = True
+ALLOW_FIT = True
+ALLOW_BUNDLE = True
+```
+
+1. سلول **۱** سورس SHA جدید و محیط پین‌شده را آماده می‌کند. سلول **۲** ممیزی متناظر با SHA جدید را با وزن انگلیسی cache‌شده می‌سازد. `AUDIT_DIR` روی پیش‌فرض تلاش تازه بماند.
+2. بخش **دوم ۴** از همان `prepare` و ledgerهای قبلی می‌خواند و manifestهای این epoch را می‌سازد. نسخهٔ ذخیره‌شده می‌تواند cache کامل MP3 را برای خواندن فراهم کند. اگر cache موجود یا کامل نیست، `USE_SAVED_CLIPS = False` و `ALLOW_RESTORE = True` بگذارید و پس از freeze فقط سلول `restore-clips` بخش ۵ را اجرا کنید تا کلیپ‌های train و validation از آرشیو پین‌شده به cache کاری بازیابی شوند.
+3. سلول **۶** یک epoch اجرا می‌کند. مهلت داخلی چهار ساعت برای این مسیر برداشته شده است. در هر ۱۰۰ گام میانگین زمان batch شامل آماده‌سازی ویژگی، forward، backward و optimizer گزارش می‌شود. در گام ۰، گام ۱۰۰، هر ۵۰۰ گام و پایان epoch، validation ثابت و checkpoint کامل همراه با strict reload ثبت می‌شوند. مهلت جداگانهٔ هر validation ۳۰ دقیقه است. محدودیت‌های سشن Kaggle همچنان اعمال می‌شوند.
+4. پس از ثبت `first_epoch_complete: true` در `fit/fit.json`، سلول **۷** را اجرا کنید. `bundle/persian-recognizer.pt` وزن منتخب validation با برچسب آزمایشی و `quality_gate=OPEN` است. `bundle/PRIVATE-recovery.tar.gz` شامل آخرین checkpoint کامل، optimizer، وزن منتخب و manifestهاست. `bundle/review.tar.gz` و `bundle/export.json` شواهد ارزیابی و سازگاری انتقال را دارند. خروجی را در نسخهٔ خصوصی ذخیره کنید و نتیجهٔ validation را پیش از تصمیم دربارهٔ epoch بعد بازبینی کنید.
+
+اگر سشن پیش از پایان epoch قطع شد، آخرین `step-*.pt` دارای `checkpoint-*.json` با strict reload موفق را نگه دارید. اگر خروجی ذخیره‌شده read-only است، پوشه‌های `runs/<attempt>/` مربوط به freeze، audit و همهٔ فراخوان‌های fit در این epoch را با حفظ مسیر نسبی به `/kaggle/working/surt-cv27-phase1/runs/` برگردانید. روی همان SHA و `ONE_EPOCH = True` بمانید، برای fit یک `ATTEMPT_OVERRIDE` تازه بگذارید و `AUDIT_DIR`، `FROZEN_DIR` و `RESUME_PT` را به خروجی‌های معتبر epoch اشاره دهید. سلول ۶ همان ترتیب کلیپ و cursor optimizer را ادامه می‌دهد.
+
 ## نشست تازه و ادامه با gate کامل
 
 1. نوت‌بوک Kaggle خصوصی، یک GPU و اینترنت را آماده کنید. برای checkout از SHA کامل commit پوش‌شدهٔ فاز ۱ استفاده کنید. خروجی cv27-download را با Add Input وصل کنید و سلول پیدا کردن آرشیو را اجرا کنید. برای مرحلهٔ checkout، مقدار `ALLOW_SETUP = True` را در سلول تنظیمات قرار دهید و همان سلول را دوباره اجرا کنید. در صورت خطا، سلول checkout نام مرحله، مسیر لاگ و ۲۵ خط آخر آن را چاپ می‌کند. در همان سشن می‌توانید سلول «نمایش خطای checkout در صورت توقف» را هم اجرا کنید. اگر checkout ناقص باشد یا فایل‌های رهگیری‌شدهٔ Icefall تغییر کرده باشند، یک checkout تازه در مسیر موقت کنار آن ساخته می‌شود. پس از تطبیق SHA و بررسی تمیز بودن checkout تازه، مسیر قبلی در پوشهٔ `.preserved.*` نگه داشته می‌شود و checkout معتبر در مسیر اصلی قرار می‌گیرد. اگر fetch اولیه شکست بخورد، Git یک بار دریافت همان SHA را با HTTP/1.1 تکرار می‌کند. ممیزی وزن و آماده‌سازی را هر کدام بعد از مجوز مربوط روشن کنید. Python 3.12.10، uv 0.8.22، Torch/torchaudio 2.3.1+cu121، k2 و kaldifeat از freeze Base پین می‌شوند. محیط ایزوله زیر `/tmp` است. مسیر داده و اجرای خصوصی `/kaggle/working/surt-cv27-phase1` است.

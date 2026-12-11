@@ -186,7 +186,7 @@ def initialize(recipe, checkpoint, out):
     return artifact
 
 
-def export(recipe, checkpoint, state, stream):
+def export(recipe, checkpoint, state, stream, *, scope):
     strict(recipe.single(), state)
     full = recipe.full()
     target = full.state_dict()
@@ -198,7 +198,7 @@ def export(recipe, checkpoint, state, stream):
     strict(full, {**target, **state})
     torch.save({"model": state, "training_checkpoint_sha256": checkpoint,
                 "icefall_revision": CFG["icefall_revision"], "model_args": CFG["base_args"],
-                "tokenizer_sha256": FA_PIN["sha256"]}, stream)
+                "tokenizer_sha256": FA_PIN["sha256"], "scope": scope}, stream)
     parameters = dict(full.named_parameters())
     return dict(strict_surt_recipient_load=True, strict_single_reload=True,
                 exported={key: dict(shape=list(value.shape), elements=value.numel(),

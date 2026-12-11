@@ -91,6 +91,8 @@
     ],
     "session_seconds": 14400,
     "eval_seconds": 1800,
+    "epoch_checkpoint_interval": 500,
+    "epoch_progress_interval": 100,
     "decode_max_symbols_per_frame": 1,
     "min_free_bytes": 2147483648
   }
