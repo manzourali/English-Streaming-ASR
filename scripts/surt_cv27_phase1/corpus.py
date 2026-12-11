@@ -111,11 +111,18 @@ def metadata(archive, deadline):
 def selections(tables, sp):
     result = []
     for split, payload in tables.items():
-        reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig"), newline=""), delimiter="\t")
-        if not {"client_id", "path", "sentence"}.issubset(reader.fieldnames or []):
-            raise ValueError(f"Missing official TSV fields for {split}")
+        # Match the pinned CV27 tokenizer parser. Quotes in the transcript are
+        # literal text and must not extend a field over subsequent TSV rows.
+        reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig"), newline=""),
+                                delimiter="\t", quoting=csv.QUOTE_NONE, strict=True)
+        headers = reader.fieldnames or []
+        if (len(set(headers)) != len(headers)
+                or not {"client_id", "path", "sentence", "locale"}.issubset(headers)):
+            raise ValueError(f"Missing or duplicate official TSV fields for {split}")
         count = 0
         for count, item in enumerate(reader, 1):
+            if None in item or None in item.values() or item["locale"] != DATASET["locale"]:
+                raise ValueError(f"Unexpected TSV structure or locale in {split} at line {reader.line_num}")
             clip = item.get("path") or ""
             speaker = (item.get("client_id") or "").strip()
             raw = item.get("sentence") or ""
@@ -141,6 +148,7 @@ def selections(tables, sp):
             result.append(row)
         if split == "train" and count != DATASET["expected_records"]:
             raise ValueError("Unexpected count in the pinned official train split")
+        print(f"Parsed {split} TSV: {count:,} rows", flush=True)
     return result
 
 
