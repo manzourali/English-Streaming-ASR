@@ -26,6 +26,7 @@ EXPOSURE_PIN = ROOT / "configs/surt_pilot/exposure-inventory-v1.json"
 KEYS = ("speaker_hash", "source_id", "source_id_sha256", "original_sha256", "waveform_sha256")
 GATE_ITEMS = ("mp3_integrity", "cross_release_speakers", "prior_exposure",
               "reencoded_trimmed_duplicates", "historical_transfer")
+TECHNICAL_GATE = "TECHNICAL_ONE_STEP"
 
 
 def digest(value):
@@ -284,10 +285,10 @@ def walk_records(value):
             yield from walk_records(item)
 
 
-def approved_gate(receipt, candidates):
+def approved_gate(receipt, candidate_sha256):
     gate = read(receipt)
     if (gate["decision"] != "APPROVED" or not gate["reviewer"].strip()
-            or gate["candidates_sha256"] != sha(candidates) or set(gate["items"]) != set(GATE_ITEMS)):
+            or gate["candidates_sha256"] != candidate_sha256 or set(gate["items"]) != set(GATE_ITEMS)):
         raise ValueError("Data gate remains OPEN for these candidates")
     for key, item in gate["items"].items():
         allowed = {"resolved", "accepted_lower_bound"} if key == "historical_transfer" else {"resolved"}
@@ -301,31 +302,66 @@ def approved_gate(receipt, candidates):
     return gate
 
 
-def freeze(candidates, receipt, out):
-    gate = approved_gate(receipt, candidates)
+def frozen_receipt(path):
+    receipt = read(path / "frozen.json")
+    if (receipt["gate"] not in {"APPROVED", TECHNICAL_GATE}
+            or receipt["tokenizer_sha256"] != FA_PIN["sha256"]):
+        raise ValueError("Frozen split with a supported gate and the pinned Persian tokenizer is required")
+    return receipt
+
+
+def freeze(candidates, receipt, out, *, mini_ledgers=None):
+    if (receipt is None) == (mini_ledgers is None):
+        raise ValueError("Choose either the approved quality gate or the technical mini ledger directory")
+    candidate_sha256 = sha(candidates)
     audit = read(candidates.with_name("data-audit.json"))
-    if (audit["candidates_sha256"] != sha(candidates)
+    if (audit["candidates_sha256"] != candidate_sha256
             or audit["archive_sha256"] != DATASET["archive_sha256"]):
         raise ValueError("Candidate manifest differs from the verified CV27 audit")
-    exposures = defaultdict(set)
-    evidence = gate["items"]["prior_exposure"]
     known_pins = {Path(item["path"]).name: item["sha256"] for item in read(EXPOSURE_PIN)["files"]}
-    supplied = {Path(path).name: digest for path, digest in evidence["ledgers"].items()}
-    if not known_pins.items() <= supplied.items():
-        raise ValueError("Missing or changed known mini exposure ledgers")
-    for path, expected in evidence["ledgers"].items():
-        for row in walk_records(read(verify(receipt.parent / path, expected))):
+    if mini_ledgers is not None:
+        ledger_dir, ledgers = mini_ledgers, known_pins
+        exclusion_ids, integrity_exclusions = set(), set()
+        decision = dict(
+            gate=TECHNICAL_GATE,
+            quality_gate="OPEN",
+            optimizer_step_limit=1,
+            prior_exposure_scope="Exact speaker, source and audio matches against the three pinned mini ledgers",
+            prior_exposure_ledgers=ledgers,
+            limitations=[
+                "Prior exposure outside the indexed mini ledgers has not been fully reconciled.",
+                "Cross-release speaker ID continuity is unverified outside the observed exact clip matches.",
+                "Re-encoded or trimmed duplicates and full independent MP3 integrity are unverified.",
+                "Historical transfer accounting remains incomplete.",
+            ],
+        )
+    else:
+        gate = approved_gate(receipt, candidate_sha256)
+        ledger_dir, ledgers = receipt.parent, gate["items"]["prior_exposure"]["ledgers"]
+        supplied = {Path(path).name: digest for path, digest in ledgers.items()}
+        if not known_pins.items() <= supplied.items():
+            raise ValueError("Missing or changed known mini exposure ledgers")
+        near = gate["items"]["reencoded_trimmed_duplicates"]
+        findings = read(ledger_dir / near["evidence_file"])
+        if (findings["candidates_sha256"] != candidate_sha256
+                or findings["exposure_ledgers"] != ledgers
+                or set(findings["scope"]) != {"train", "validation", "test", "prior_exposure"}
+                or not findings["method"].strip()):
+            raise ValueError("Re-encoded/trimmed duplicate evidence does not cover these inputs")
+        integrity = read(ledger_dir / gate["items"]["mp3_integrity"]["evidence_file"])
+        if integrity["candidates_sha256"] != candidate_sha256:
+            raise ValueError("MP3 integrity evidence refers to different candidates")
+        exclusion_ids = set(findings["exclude_rows"])
+        integrity_exclusions = set(integrity["exclude_rows"])
+        decision = dict(gate="APPROVED", gate_receipt_sha256=sha(receipt),
+                        gate_item_status={key: item["status"] for key, item in gate["items"].items()})
+
+    exposures = defaultdict(set)
+    for path, expected in ledgers.items():
+        for row in walk_records(read(verify(ledger_dir / path, expected))):
             for key in KEYS:
                 if row.get(key):
                     exposures[key].add(row[key])
-
-    near = gate["items"]["reencoded_trimmed_duplicates"]
-    findings = read(receipt.parent / near["evidence_file"])
-    if (findings["candidates_sha256"] != sha(candidates)
-            or findings["exposure_ledgers"] != evidence["ledgers"]
-            or set(findings["scope"]) != {"train", "validation", "test", "prior_exposure"}
-            or not findings["method"].strip()):
-        raise ValueError("Re-encoded/trimmed duplicate evidence does not cover these inputs")
 
     items = rows(candidates)
     # An exact link to a prior clip also exposes the corresponding CV27
@@ -333,11 +369,6 @@ def freeze(candidates, receipt, out):
     for row in items:
         if row.get("speaker_hash") and any(row.get(key) in exposures[key] for key in KEYS[1:]):
             exposures["speaker_hash"].add(row["speaker_hash"])
-    exclusion_ids = set(findings["exclude_rows"])
-    integrity = read(receipt.parent / gate["items"]["mp3_integrity"]["evidence_file"])
-    if integrity["candidates_sha256"] != sha(candidates):
-        raise ValueError("MP3 integrity evidence refers to different candidates")
-    integrity_exclusions = set(integrity["exclude_rows"])
     identifiers = {f'{row["split"]}:{row["tsv_row"]}' for row in items}
     if not (exclusion_ids | integrity_exclusions) <= identifiers:
         raise ValueError("Review findings refer to unknown official rows")
@@ -389,9 +420,8 @@ def freeze(candidates, receipt, out):
                              unknown_tokens=sum(row["unknown"] for row in records),
                              label_tokens=sum(len(row["labels"]) for row in records))
     write_rows(out / "exclusions.jsonl", (row for row in items if row["exclusion"]))
-    write(out / "frozen.json", dict(gate="APPROVED", candidates_sha256=sha(candidates),
-          gate_receipt_sha256=sha(receipt), archive_sha256=DATASET["archive_sha256"],
+    write(out / "frozen.json", dict(**decision, candidates_sha256=candidate_sha256,
+          archive_sha256=DATASET["archive_sha256"],
           tokenizer_sha256=FA_PIN["sha256"], clip_root_relative_paths=True,
           manifests=manifests, available=summarize(items), selected=chosen, source_audit=audit,
-          gate_item_status={key: item["status"] for key, item in gate["items"].items()},
           exposure_key_counts={key: len(exposures[key]) for key in KEYS}))

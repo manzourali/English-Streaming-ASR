@@ -11,8 +11,8 @@ import kaldifeat
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
-from corpus import waveform
-from phase_common import CFG, CONFIG_PATH, FA_PIN, ROOT, atomic, normalize_text, read, rows, sha, verify, write
+from corpus import TECHNICAL_GATE, frozen_receipt, waveform
+from phase_common import CFG, CONFIG_PATH, FA_PIN, ROOT, atomic, normalize_text, rows, sha, verify, write
 from recognition import strict
 from streaming_asr.metrics.asr import _edit_distance
 
@@ -169,9 +169,9 @@ def measure(model, recipe, frontend, records, sp, deadline):
 
 
 def load_frozen(path, split):
-    receipt = read(path / "frozen.json")
-    if receipt["gate"] != "APPROVED" or receipt["tokenizer_sha256"] != FA_PIN["sha256"]:
-        raise ValueError("Approved frozen split with the pinned Persian tokenizer is required")
+    receipt = frozen_receipt(path)
+    if receipt["gate"] == TECHNICAL_GATE and split == "test":
+        raise ValueError("The test manifest is reserved for the approved quality protocol")
     return rows(verify(path / f"{split}.jsonl", receipt["manifests"][split]))
 
 
@@ -204,6 +204,7 @@ def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, st
     deadline = started + FIT["session_seconds"]
     if not 1 <= stop <= FIT["max_steps"]:
         raise ValueError("Invalid absolute optimizer-step ceiling")
+    data = frozen_receipt(frozen)
     train_records = load_frozen(frozen, "train")
     validation = load_frozen(frozen, "validation")
     model = recipe.single().cuda()
@@ -281,7 +282,9 @@ def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, st
     torch.cuda.synchronize()
     utterances = training_totals["utterances"]
     best = best_of(history)
-    write(out / "fit.json", dict(status="REVIEW_REQUIRED", requested_step=stop, optimizer_steps=step,
+    write(out / "fit.json", dict(status="REVIEW_REQUIRED", data_gate=data["gate"],
+          quality_gate=data.get("quality_gate", data["gate"]), data_limitations=data.get("limitations", []),
+          requested_step=stop, optimizer_steps=step,
           durable_optimizer_step=history[-1]["step"], latest_checkpoint=latest.relative_to(checkpoint_root).as_posix(),
           history=history, selected=best, baseline=history[0], resume=resume_evidence, first_update=first,
           mean_train_loss_per_utterance=({key: training_totals[key] / utterances

@@ -79,7 +79,29 @@ MDC نسخهٔ `cv-corpus-27.0-2026-09-11`، locale فارسی `fa` و dataset I
 
 `mp3-audit.json` باید `candidates_sha256` و `exclude_rows` داشته باشد. `duplicate-audit.json` همین دو فیلد به‌علاوهٔ `scope: ["train", "validation", "test", "prior_exposure"]`، `method` و `exposure_ledgers` برابر با map ردیف بالا را لازم دارد. نتیجهٔ فهرست خالیِ حذف فقط با شواهد پوشش کافی معتبر است. ledger تکمیلی یک لیست رکورد JSON با یک یا چند کلید `speaker_hash`، `source_id`، `source_id_sha256`، `original_sha256`، `waveform_sha256` است. scheme گوینده `SHA256(UTF8("cv-client:" + client_id.strip()))` است. برای ledgerهای قدیمی سه هش پین‌شده اجباری است. محتوای خصوصی را در Git یا بستهٔ مرور قرار ندهید.
 
-## نشست تازه و ادامه
+## اجرای فنی یک گام با prepare موجود
+
+دامنهٔ تأییدشدهٔ این مسیر یک به‌روزرسانی optimizer از warm start و بررسی فنی validation است. زیرمجموعهٔ رسمی train برای update و validation ثابت برای مقایسهٔ گام صفر و یک به کار می‌روند. `freeze` ابتدا سه ledger mini را با پین پروژه می‌سنجد، برخوردهای دقیقِ شناخته‌شدهٔ گوینده، شناسهٔ کلیپ و هش صوت را در dev و test حذف می‌کند و جدایی splitهای رسمی را بررسی می‌کند. رسید `frozen.json` با `TECHNICAL_ONE_STEP` و `quality_gate=OPEN` محدودیت پوشش تاریخچه، تداوم شناسه، نزدیک‌تکرارها و بررسی مستقل سلامت MP3 را ثبت می‌کند. این رسید برای اجرای دقیقاً یک گام بدون resume معتبر است. ارزیابی نهایی test و export عادی به gate کامل وابسته‌اند.
+
+در سشن فعلی، `PREPARE_ATTEMPT` را روی شناسهٔ prepare موفق بگذارید. نوت‌بوک `prepare/candidates.jsonl` و سه ledger پین‌شده در `gate/` را از آن تلاش می‌خواند. یک `ATTEMPT_OVERRIDE` تازه تعیین کنید تا تمام خروجی‌های جدید در مسیر جداگانه نوشته شوند. مثال برای prepare فعلی:
+
+```python
+PROJECT_SHA = "<full pushed SHA containing the technical gate>"
+ATTEMPT_OVERRIDE = "cv27-p1-technical-step1"
+PREPARE_ATTEMPT = "cv27-p1-tsv-retry-01"
+TECHNICAL_ONE_STEP = True
+GATE_JSON = ""
+RESUME_PT = ""
+STOP_STEP = 1
+ALLOW_SETUP = True
+ALLOW_AUDIT = True
+ALLOW_FREEZE = True
+ALLOW_FIT = True
+```
+
+`AUDIT_DIR` را روی پیش‌فرض تلاش تازه نگه دارید. سلول تنظیمات را اجرا کنید. سپس سلول ۱ برای checkout SHA جدید، سلول ۲ برای رسید ممیزی همان SHA، بخش دوم ۴ برای freeze فنی و سلول ۶ برای update را به‌ترتیب اجرا کنید. محیط، checkpoint انگلیسی موجود و cache کلیپ‌ها در همان سشن بازاستفاده می‌شوند. سلول‌های ۳ و prepare در این مسیر از قبل انجام شده‌اند. بعد از اجرای موفق، `freeze/frozen.json`، `fit/fit.json`، `fit/checkpoint-000001.json` و `fit/step-000001.pt` را در خروجی خصوصی نگه دارید.
+
+## نشست تازه و ادامه با gate کامل
 
 1. نوت‌بوک Kaggle خصوصی، یک GPU و اینترنت را آماده کنید. برای checkout از SHA کامل commit پوش‌شدهٔ فاز ۱ استفاده کنید. خروجی cv27-download را با Add Input وصل کنید و سلول پیدا کردن آرشیو را اجرا کنید. برای مرحلهٔ checkout، مقدار `ALLOW_SETUP = True` را در سلول تنظیمات قرار دهید و همان سلول را دوباره اجرا کنید. در صورت خطا، سلول checkout نام مرحله، مسیر لاگ و ۲۵ خط آخر آن را چاپ می‌کند. در همان سشن می‌توانید سلول «نمایش خطای checkout در صورت توقف» را هم اجرا کنید. اگر checkout ناقص باشد یا فایل‌های رهگیری‌شدهٔ Icefall تغییر کرده باشند، یک checkout تازه در مسیر موقت کنار آن ساخته می‌شود. پس از تطبیق SHA و بررسی تمیز بودن checkout تازه، مسیر قبلی در پوشهٔ `.preserved.*` نگه داشته می‌شود و checkout معتبر در مسیر اصلی قرار می‌گیرد. اگر fetch اولیه شکست بخورد، Git یک بار دریافت همان SHA را با HTTP/1.1 تکرار می‌کند. ممیزی وزن و آماده‌سازی را هر کدام بعد از مجوز مربوط روشن کنید. Python 3.12.10، uv 0.8.22، Torch/torchaudio 2.3.1+cu121، k2 و kaldifeat از freeze Base پین می‌شوند. محیط ایزوله زیر `/tmp` است. مسیر داده و اجرای خصوصی `/kaggle/working/surt-cv27-phase1` است.
 2. سلول ممیزی باید `audit.json` و reload موفق warm start را تولید کند. سپس تأیید SHA-256 آرشیو متصل و آماده‌سازی داده را انجام دهید. فایل شواهد و receipt gate را قبل از فعال کردن freeze در مسیر خصوصی قرار دهید. اگر شواهد آماده نیست، `data-audit.json` را برای مرور بردارید و آموزش را متوقف نگه دارید.

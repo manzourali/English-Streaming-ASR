@@ -10,7 +10,7 @@ import sys
 import tarfile
 import time
 
-from corpus import DATASET, acquire, extract, freeze, prepare
+from corpus import DATASET, TECHNICAL_GATE, acquire, extract, freeze, frozen_receipt, prepare
 from phase_common import BASE, CFG, FA, ROOT, atomic, head, read, sha, verify, write
 
 HOME = Path("/kaggle/working/surt-cv27-phase1")
@@ -157,9 +157,12 @@ def main():
     parser.add_argument("--project-sha", required=True)
     parser.add_argument("stage", choices=("audit", "acquire", "prepare", "freeze", "restore",
                                           "restore-clips", "fit", "bundle", "final-test"))
-    for name in ("checkpoint", "archive", "clips", "candidates", "gate", "frozen", "audit", "resume",
+    for name in ("checkpoint", "archive", "clips", "candidates", "frozen", "audit", "resume",
                  "latest", "recovery"):
         parser.add_argument(f"--{name}", type=Path)
+    freeze_mode = parser.add_mutually_exclusive_group()
+    freeze_mode.add_argument("--gate", type=Path, help="Approved data gate receipt for the full protocol")
+    freeze_mode.add_argument("--mini-ledgers", type=Path, help="Directory of pinned mini ledgers for a technical one-step freeze")
     parser.add_argument("--stop", type=int)
     parser.add_argument("--authorized", action="store_true")
     args = parser.parse_args()
@@ -171,7 +174,7 @@ def main():
         parser.error("Expected the exact user-pushed project SHA")
     required = {
         "audit": ("checkpoint",), "acquire": ("archive",), "prepare": ("archive", "clips"),
-        "freeze": ("candidates", "gate"), "restore": ("recovery",),
+        "freeze": ("candidates",), "restore": ("recovery",),
         "restore-clips": ("archive", "clips", "frozen"),
         "fit": ("audit", "frozen", "clips", "stop"), "bundle": ("audit", "frozen", "latest"),
         "final-test": ("audit", "frozen", "clips", "latest"),
@@ -181,6 +184,16 @@ def main():
             parser.error(f"{args.stage} requires --{option.replace('_', '-')}")
     if not args.authorized:
         parser.error("Explicit authorization for this stage is required")
+    if args.stage == "freeze" and args.gate is None and args.mini_ledgers is None:
+        parser.error("freeze requires --gate or --mini-ledgers")
+    technical = False
+    if args.stage in ("restore-clips", "fit", "bundle", "final-test"):
+        technical = frozen_receipt(args.frozen)["gate"] == TECHNICAL_GATE
+    if technical:
+        if args.stage in ("bundle", "final-test"):
+            parser.error(f"{args.stage} requires the approved quality gate. Technical checkpoints are under fit/.")
+        if args.stage == "fit" and (args.stop != 1 or args.resume is not None):
+            parser.error("Technical freeze permits exactly one optimizer step from warm-start, without resume")
     out = RUNS / args.attempt / args.stage
     out.mkdir(parents=True, exist_ok=False)
     write(out / "command.json", dict(args=sys.argv[1:], project_commit=head(ROOT), seed=CFG["seed"],
@@ -197,14 +210,15 @@ def main():
         manifest = restore(args.recovery)
         write(out / "restore.json", dict(recovery_sha256=sha(args.recovery), files=manifest))
     elif args.stage == "freeze":
-        freeze(args.candidates, args.gate, out)
+        freeze(args.candidates, args.gate, out, mini_ledgers=args.mini_ledgers)
     elif args.stage == "bundle":
         bundle(args, out)
     elif args.stage == "restore-clips":
         from fit import load_frozen
         verify(args.archive, DATASET["archive_sha256"])
+        splits = ("train", "validation") if technical else CFG["data"]["split_members"]
         expected = {row["source_id"]: row["original_sha256"]
-                    for split in CFG["data"]["split_members"]
+                    for split in splits
                     for row in load_frozen(args.frozen, split)}
         missing = {name for name in expected if not (args.clips / name).is_file()}
         if missing:
