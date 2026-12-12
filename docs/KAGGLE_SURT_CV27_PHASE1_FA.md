@@ -156,6 +156,8 @@ ALLOW_BUNDLE = True
 
 ۳. بخش **۶** پیش از update اول، گام ۷٬۶۰۳ را روی همان ۲۵۶ کلیپ ثابت validation دوباره ارزیابی می‌کند. validation در گام‌های ۷٬۷۰۳، ۸٬۱۰۳، ۹٬۱۰۳، ۱۰٬۶۰۳، ۱۲٬۱۰۳، ۱۳٬۶۰۳، ۱۵٬۱۰۳ و ۱۵٬۲۰۶ تکرار می‌شود. `fit.json` تعداد متن‌های خالی، توکن‌های خروجی، WER و CER همراه شمار خطا و مرجع، loss، و شاهد بازیابی optimizer را ثبت می‌کند. پایان موفق با `second_epoch_complete: true`، `second_epoch_train_utterances: 30411` و `durable_optimizer_step: 15206` مشخص می‌شود.
 
+نوار بخش **۶** با هر گزارش ۱۰۰ گامی تازه می‌شود. درصد از شروع همان epoch محاسبه می‌شود و زمان باقی‌مانده فقط batchهای آموزش را در نظر می‌گیرد. بعد از ۱۰۰٪، پیام اجرای validation و ذخیرهٔ checkpoint نهایی تا اعلام وضعیت خروج نشان داده می‌شود. نوار در خود سلول ساخته می‌شود و متن اصلی لاگ از مسیر `08-fit.*.log` قابل دریافت است. برای resume با checkpoint موجود، SHA همان اجرا را در تنظیمات نگه دارید.
+
 ۴. بخش **۷** گزارش و بستهٔ بازیابی خصوصی می‌سازد. `persian-recognizer.pt` با کمترین WER، سپس CER، از بین checkpointهای آموزش‌دیدهٔ هر دو epoch انتخاب می‌شود. `second_epoch_selected` بهترین گام خود epoch دوم را جداگانه ثبت می‌کند. آخرین checkpoint کامل و optimizer در `PRIVATE-recovery.tar.gz` هستند. برای بازبینی `fit.json` و `export.json` کافی‌اند. مسیر epoch دوم فقط روی validation امتیاز می‌دهد و test در خروجی بازیابی این مسیر هم وارد نمی‌شود.
 
 اگر بخش **۶** قطع شد، `step-*.pt` دارای `checkpoint-*.json` با strict reload موفق و پوشه‌های مرتبط fit را در مسیر نسبی اصلی نگه دارید. با همان SHA و `SECOND_EPOCH = True`، یک `ATTEMPT_OVERRIDE` تازه بگذارید و `RESUME_PT` را روی آخرین checkpoint معتبر epoch دوم تنظیم کنید. هدف همچنان گام ۱۵٬۲۰۶ است.
