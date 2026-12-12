@@ -13,7 +13,7 @@ import torch
 from torch.nn.utils.rnn import pad_sequence
 
 from corpus import EPOCH_GATE, TECHNICAL_GATE, frozen_receipt, waveform
-from phase_common import CFG, CONFIG_PATH, FA_PIN, ROOT, atomic, normalize_text, rows, sha, verify, write
+from phase_common import CFG, CONFIG_PATH, FA_PIN, ROOT, atomic, normalize_text, read, rows, sha, verify, write
 from recognition import strict
 from streaming_asr.metrics.asr import _edit_distance
 
@@ -145,6 +145,7 @@ def measure(model, recipe, frontend, records, sp, deadline):
     errors = dict(word_errors=0, reference_words=0, character_errors=0, reference_characters=0)
     totals = dict(simple=0.0, pruned=0.0, combined=0.0)
     reserved_emissions = 0
+    empty_token_sequences = empty_normalized_texts = emitted_tokens = 0
     start = time.monotonic()
     for row in records:
         if time.monotonic() >= deadline:
@@ -160,6 +161,9 @@ def measure(model, recipe, frontend, records, sp, deadline):
         ids = recipe.greedy(model, encoded, max_sym_per_frame=FIT["decode_max_symbols_per_frame"])
         reserved_emissions += ids.count(1)
         hyp = normalize_text(sp.decode(ids))
+        empty_token_sequences += not ids
+        empty_normalized_texts += not hyp
+        emitted_tokens += len(ids)
         ref = row["text_normalized"]
         errors["word_errors"] += _edit_distance(ref.split(), hyp.split())
         errors["reference_words"] += len(ref.split())
@@ -169,6 +173,8 @@ def measure(model, recipe, frontend, records, sp, deadline):
     return dict(**errors, wer=errors["word_errors"] / errors["reference_words"],
                 cer=errors["character_errors"] / errors["reference_characters"],
                 mean_loss_per_utterance={key: total / len(records) for key, total in totals.items()},
+                empty_token_sequences=empty_token_sequences, empty_normalized_texts=empty_normalized_texts,
+                emitted_tokens=emitted_tokens,
                 utterances=len(records), sos_eos_id_emissions=reserved_emissions,
                 elapsed_seconds=time.monotonic() - start)
 
@@ -193,6 +199,26 @@ def load_state(path, expected=None):
     return state
 
 
+def load_verified_checkpoint(path, expected=None):
+    if not path.name.startswith("step-") or path.suffix != ".pt":
+        raise ValueError(f"Expected a step checkpoint with an adjacent receipt: {path}")
+    receipt = read(path.with_name(f"checkpoint-{path.stem.removeprefix('step-')}.json"))
+    state = load_state(verify(path, receipt["sha256"]), expected)
+    last = state["history"][-1]
+    if (path.name != f'step-{state["step"]:06}.pt' or not receipt["strict_reload"]
+            or any(receipt[key] != last[key] for key in ("step", "validation", "checkpoint"))
+            or last["step"] != state["step"]):
+        raise ValueError(f"Checkpoint receipt does not match the saved state: {path}")
+    return state, receipt["sha256"]
+
+
+def epoch_one_identity(identity, policy):
+    parent = identity.copy()
+    parent.pop("second_epoch_policy_sha256")
+    parent["project_commit"] = policy["parent_project_sha"]
+    return parent
+
+
 def best_of(history):
     return min((entry for entry in history if entry["step"] > 0),
                key=lambda entry: (entry["validation"]["wer"], entry["validation"]["cer"], entry["step"]),
@@ -203,19 +229,25 @@ def optimizer_step(optimizer):
     return max((int(item["step"].item()) for item in optimizer.state.values()), default=0)
 
 
-def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, stop, checkpoint_root):
+def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, stop, checkpoint_root,
+          second_epoch=None):
     env = runtime()
     started = time.monotonic()
     data = frozen_receipt(frozen)
     train_records = load_frozen(frozen, "train")
-    one_epoch = data["gate"] == EPOCH_GATE
-    deadline = math.inf if one_epoch else started + FIT["session_seconds"]
-    if one_epoch:
+    full_epoch = data["gate"] == EPOCH_GATE
+    deadline = math.inf if full_epoch else started + FIT["session_seconds"]
+    epoch_size = len(train_records)
+    first_epoch_steps = epoch_steps(epoch_size)
+    epoch_count = 2 if second_epoch is not None else 1
+    if full_epoch:
         if stop is not None or not train_records or len(train_records) != data["selected"]["train"]["clips"]:
-            raise ValueError("A first epoch uses the verified training manifest to determine its step count")
-        stop = epoch_steps(len(train_records))
+            raise ValueError("A full epoch uses the verified training manifest to determine its step count")
+        stop = first_epoch_steps * epoch_count
     elif stop is None or not 1 <= stop <= FIT["max_steps"]:
         raise ValueError("Invalid absolute optimizer-step ceiling")
+    if second_epoch is not None and (not full_epoch or resume is None):
+        raise ValueError("A second epoch requires the original frozen splits and a resume checkpoint")
     if data["gate"] == TECHNICAL_GATE and (stop != 1 or resume is not None):
         raise ValueError("Technical freeze permits exactly one optimizer step from warm-start, without resume")
     validation = load_frozen(frozen, "validation")
@@ -223,23 +255,52 @@ def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, st
     optimizer = torch.optim.AdamW(model.parameters(), lr=FIT["lr"], weight_decay=FIT["weight_decay"])
     write(out / "runtime.json", dict(**env, feature_options=frontend.options, identity=identity,
                                     seed=CFG["seed"], training=FIT, requested_step=stop,
-                                    session_seconds_limit=None if one_epoch else FIT["session_seconds"]))
+                                    second_epoch_policy=second_epoch,
+                                    session_seconds_limit=None if full_epoch else FIT["session_seconds"]))
     print(f"Training target: {stop} updates from {len(train_records):,} eligible train clips", flush=True)
     history, training_totals = [], dict(simple=0.0, pruned=0.0, combined=0.0, utterances=0, update_seconds=0.0)
+    epoch_two_baseline = None
     if resume:
-        state = load_state(resume, identity)
+        state, parent_digest = load_verified_checkpoint(resume, identity if second_epoch is None else None)
+        start = state["step"]
+        if second_epoch is not None:
+            if state["identity"] == epoch_one_identity(identity, second_epoch):
+                if start != first_epoch_steps or parent_digest != second_epoch["parent_checkpoint_sha256"]:
+                    raise ValueError("The second epoch must start from the pinned final checkpoint of epoch one")
+            elif state["identity"] == identity and first_epoch_steps < start < stop:
+                epoch_two_baseline = state["second_epoch_baseline"]
+                if (epoch_two_baseline["step"] != first_epoch_steps
+                        or epoch_two_baseline["checkpoint_sha256"] != second_epoch["parent_checkpoint_sha256"]):
+                    raise ValueError("The interrupted run does not descend from the pinned first epoch")
+            else:
+                raise ValueError("Resume contract mismatch for the second epoch")
+        if full_epoch:
+            complete, partial = divmod(start, first_epoch_steps)
+            if state["training_totals"]["utterances"] != complete * epoch_size + partial * FIT["batch_clips"]:
+                raise ValueError("Resume cursor does not match the processed training clips")
         strict(model, state["model"])
         optimizer.load_state_dict(state["optimizer"])
-        random.setstate(state["python_rng"])
-        torch.set_rng_state(state["torch_rng"])
-        torch.cuda.set_rng_state(state["cuda_rng"])
-        start = state["step"]
         if not start < stop or not optimizer.state or optimizer_step(optimizer) != start:
             raise ValueError("Resume requires an updated checkpoint and a greater target step")
         history, training_totals = state["history"], state["training_totals"]
-        if one_epoch and training_totals["utterances"] != start * FIT["batch_clips"]:
-            raise ValueError("Resume cursor does not match the first epoch's processed clips")
-        resume_evidence = dict(parent_sha256=sha(resume), restored_step=start,
+        if second_epoch is not None and epoch_two_baseline is None:
+            baseline = measure(model, recipe, frontend, validation, sp, time.monotonic() + FIT["eval_seconds"])
+            earlier = history[-1]["validation"]
+            counts_match = all(baseline[key] == earlier[key] for key in
+                               ("word_errors", "reference_words", "character_errors", "reference_characters"))
+            epoch_two_baseline = dict(step=start, checkpoint=history[-1]["checkpoint"],
+                                      checkpoint_sha256=parent_digest, validation=baseline,
+                                      training_totals=training_totals.copy(),
+                                      matches_first_epoch_error_counts=counts_match)
+            write(out / "second-epoch-baseline.json", epoch_two_baseline)
+            print(f"Resume baseline {start} | empty {baseline['empty_normalized_texts']}/{baseline['utterances']}"
+                  f" | WER {baseline['wer']:.2%} | CER {baseline['cer']:.2%}"
+                  f" | error counts match epoch one: {counts_match}", flush=True)
+        random.setstate(state["python_rng"])
+        torch.set_rng_state(state["torch_rng"])
+        torch.cuda.set_rng_state(state["cuda_rng"])
+        resume_evidence = dict(parent_sha256=parent_digest, restored_step=start,
+                               parent_project_commit=state["identity"]["project_commit"],
                                restored_optimizer_entries=len(optimizer.state),
                                optimizer_step_before_update=optimizer_step(optimizer), rng_restored=True)
         del state
@@ -260,6 +321,8 @@ def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, st
                      model=model.state_dict(), optimizer=optimizer.state_dict(),
                      python_rng=random.getstate(), torch_rng=torch.get_rng_state(),
                      cuda_rng=torch.cuda.get_rng_state(), training_totals=training_totals)
+        if epoch_two_baseline is not None:
+            state["second_epoch_baseline"] = epoch_two_baseline
         atomic(path, lambda stream: torch.save(state, stream))
         loaded = load_state(path, identity)
         reload_model = recipe.single()
@@ -273,19 +336,22 @@ def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, st
         torch.cuda.set_rng_state(state["cuda_rng"])
         write(out / f"checkpoint-{step:06}.json", dict(**entry, sha256=sha(path), strict_reload=True))
         print(f"Checkpoint {step}/{stop} saved | validation WER {validation_result['wer']:.2%}"
-              f" | CER {validation_result['cer']:.2%}", flush=True)
+              f" | CER {validation_result['cer']:.2%}"
+              f" | empty {validation_result['empty_normalized_texts']}/{validation_result['utterances']}", flush=True)
         return path
 
     torch.cuda.reset_peak_memory_stats()
     latest = save(0) if not resume else resume
     step, epoch_cache, first = start, {}, None
+    if second_epoch is not None:
+        progress_steps = {first_epoch_steps + offset for offset in second_epoch["validation_offsets"]}
     with (out / "updates.jsonl").open("x") as log:
         while step < stop and time.monotonic() < deadline:
             step += 1
             batch = batch_at(train_records, step - 1, epoch_cache)
             update_start = time.monotonic()
             event = update(model, optimizer, frontend, batch, step, prove_update=step == start + 1)
-            if one_epoch:
+            if full_epoch:
                 torch.cuda.synchronize()
                 event["update_seconds"] = time.monotonic() - update_start
                 training_totals["update_seconds"] += event["update_seconds"]
@@ -299,29 +365,46 @@ def train(recipe, frontend, frozen, sp, out, *, identity, warm_start, resume, st
             training_totals["utterances"] += event["utterances"]
             log.write(json.dumps(event, allow_nan=False) + "\n")
             log.flush()
-            if one_epoch and (step % FIT["epoch_progress_interval"] == 0 or step == stop):
+            if full_epoch and (step % FIT["epoch_progress_interval"] == 0 or step == stop):
                 mean = training_totals["update_seconds"] / step
                 print(f"Step {step}/{stop} | train clips {training_totals['utterances']:,}"
                       f" | mean train batch {mean:.3f}s | remaining train batches ~{(stop - step) * mean / 60:.1f}min",
                       flush=True)
-            periodic = (step % FIT["epoch_checkpoint_interval"] == 0
-                        or step == FIT["epoch_progress_interval"]) if one_epoch else step in FIT["checkpoints"]
+            if second_epoch is not None:
+                periodic = step in progress_steps
+            elif full_epoch:
+                periodic = step % FIT["epoch_checkpoint_interval"] == 0 or step == FIT["epoch_progress_interval"]
+            else:
+                periodic = step in FIT["checkpoints"]
             if periodic or step == stop:
                 latest = save(step)
     torch.cuda.synchronize()
     utterances = training_totals["utterances"]
-    if one_epoch and (step != stop or utterances != len(train_records)):
-        raise ValueError("The first epoch did not cover every eligible training clip exactly once")
+    if full_epoch and (step != stop or utterances != epoch_size * epoch_count):
+        raise ValueError("The run did not cover the planned full epochs")
     best = best_of(history)
+    second_epoch_evidence = {}
+    if epoch_two_baseline is not None:
+        original_totals = epoch_two_baseline["training_totals"]
+        second_epoch_utterances = utterances - original_totals["utterances"]
+        second_epoch_evidence = dict(
+            second_epoch_complete=True, second_epoch_baseline=epoch_two_baseline,
+            second_epoch_selected=best_of([entry for entry in history if entry["step"] > first_epoch_steps]),
+            second_epoch_train_utterances=second_epoch_utterances,
+            second_epoch_mean_train_loss_per_utterance={
+                key: (training_totals[key] - original_totals[key]) / second_epoch_utterances
+                for key in ("simple", "pruned", "combined")
+            },
+        )
     write(out / "fit.json", dict(status="REVIEW_REQUIRED", data_gate=data["gate"],
           quality_gate=data.get("quality_gate", data["gate"]), data_limitations=data.get("limitations", []),
           requested_step=stop, optimizer_steps=step,
-          first_epoch_complete=one_epoch, eligible_train_utterances=len(train_records),
-          update_seconds=training_totals["update_seconds"] if one_epoch else None,
+          first_epoch_complete=full_epoch,
+          eligible_train_utterances=epoch_size, update_seconds=training_totals["update_seconds"] if full_epoch else None,
           durable_optimizer_step=history[-1]["step"], latest_checkpoint=latest.relative_to(checkpoint_root).as_posix(),
           history=history, selected=best, baseline=history[0], resume=resume_evidence, first_update=first,
           mean_train_loss_per_utterance=({key: training_totals[key] / utterances
                                           for key in ("simple", "pruned", "combined")} if utterances else None),
           train_utterances_processed=utterances, elapsed_seconds=time.monotonic() - started,
           peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(),
-          peak_gpu_reserved_bytes=torch.cuda.max_memory_reserved()))
+          peak_gpu_reserved_bytes=torch.cuda.max_memory_reserved(), **second_epoch_evidence))

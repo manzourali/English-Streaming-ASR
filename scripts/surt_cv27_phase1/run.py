@@ -16,6 +16,7 @@ from phase_common import BASE, CFG, FA, ROOT, atomic, head, read, sha, verify, w
 HOME = Path("/kaggle/working/surt-cv27-phase1")
 ICE = HOME / "icefall"
 RUNS = HOME / "runs"
+EPOCH2_PATH = ROOT / "configs/surt_cv27_phase1/epoch2.json"
 
 
 def under_home(path):
@@ -38,7 +39,7 @@ def pack(path, members):
     atomic(path, archive)
 
 
-def restore(archive):
+def restore(archive, *, train_validation_only=False):
     with tarfile.open(archive, "r:gz") as source:
         first = source.next()
         if first is None or first.name != "SHA256.json" or not first.isfile() or first.size > 1048576:
@@ -46,11 +47,16 @@ def restore(archive):
         with source.extractfile(first) as stream:
             manifest = json.load(stream)
         remaining = set(manifest)
+        skipped = set()
         for member in iter(source.next, None):
             path = PurePosixPath(member.name)
             if (not member.isfile() or member.name not in remaining or len(path.parts) < 4
                     or path.parts[0] != "runs" or ".." in path.parts):
                 raise ValueError("Unexpected recovery archive member")
+            if train_validation_only and path.parts[-2:] in (("freeze", "test.jsonl"), ("freeze", "exclusions.jsonl")):
+                skipped.add(member.name)
+                remaining.remove(member.name)
+                continue
             destination = HOME / path
             under_home(destination)
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -71,55 +77,70 @@ def restore(archive):
             remaining.remove(member.name)
         if remaining:
             raise ValueError("Incomplete recovery archive")
-    return manifest
+    return {name: digest for name, digest in manifest.items() if name not in skipped}
 
 
-def certification(audit):
+def certification(audit, project_commit=None):
     receipt = read(audit / "audit.json")
-    if (receipt["project_commit"] != head(ROOT) or receipt["icefall_revision"] != CFG["icefall_revision"]
+    if (receipt["project_commit"] != (project_commit or head(ROOT))
+            or receipt["icefall_revision"] != CFG["icefall_revision"]
             or receipt["config_sha256"] != sha(ROOT / "configs/surt_cv27_phase1/phase1.json")):
         raise ValueError("Architecture audit belongs to a different project checkout")
     return verify(audit / "warm-start.pt", receipt["warm_start_sha256"])
 
 
-def bundle(args, out):
-    from fit import best_of, epoch_steps, fingerprint, load_state
+def training_identity(args, second_epoch):
+    from fit import fingerprint
+
+    parent_project = second_epoch["parent_project_sha"] if second_epoch is not None else None
+    warm_start = certification(args.audit, parent_project)
+    identity = fingerprint(args.frozen, head(ROOT), sha(warm_start))
+    if second_epoch is not None:
+        if identity["frozen_sha256"] != second_epoch["frozen_sha256"]:
+            raise ValueError("The second epoch requires the original frozen manifests")
+        identity["second_epoch_policy_sha256"] = sha(EPOCH2_PATH)
+    return warm_start, identity
+
+
+def bundle(args, out, second_epoch=None):
+    from fit import best_of, epoch_one_identity, epoch_steps, load_state, load_verified_checkpoint
     from recognition import Recipe, export
 
-    warm_start = certification(args.audit)
+    warm_start, identity = training_identity(args, second_epoch)
     data = frozen_receipt(args.frozen)
-    identity = fingerprint(args.frozen, head(ROOT), sha(warm_start))
-    state = load_state(args.latest, identity)
+    state, _ = load_verified_checkpoint(args.latest, identity)
     scope = {}
     if data["gate"] == EPOCH_GATE:
         expected_clips = data["selected"]["train"]["clips"]
-        if (state["step"] != epoch_steps(expected_clips)
-                or state["training_totals"]["utterances"] != expected_clips):
-            raise ValueError("Finish the first epoch before exporting experimental weights")
+        epochs = 2 if second_epoch is not None else 1
+        if (state["step"] != epochs * epoch_steps(expected_clips)
+                or state["training_totals"]["utterances"] != epochs * expected_clips):
+            raise ValueError("Finish the planned full epochs before exporting experimental weights")
         scope = dict(data_gate=data["gate"], quality_gate=data["quality_gate"],
-                     use="experimental_handoff", completed_train_utterances=expected_clips,
+                     use="experimental_handoff", completed_epochs=epochs,
+                     completed_train_utterances=epochs * expected_clips,
                      limitations=data["limitations"])
-    latest_receipt = args.latest.with_name(f'checkpoint-{state["step"]:06}.json')
-    verify(args.latest, read(latest_receipt)["sha256"])
     best = best_of(state["history"])
     if best is None:
         raise ValueError("No updated checkpoint has completed validation")
     selected = RUNS / best["checkpoint"]
-    best_path = selected.with_name(f'checkpoint-{best["step"]:06}.json')
-    verify(selected, read(best_path)["sha256"])
-    selected_state = load_state(selected, identity)
+    selected_identity = identity
+    if second_epoch is not None and best["step"] <= epoch_steps(expected_clips):
+        selected_identity = epoch_one_identity(identity, second_epoch)
+    selected_state, selected_sha = load_verified_checkpoint(selected, selected_identity)
     handoff = out / "persian-recognizer.pt"
     recipe = Recipe(ICE)
     coverage = {}
 
     def save(stream):
-        coverage.update(export(recipe, sha(selected), selected_state["model"], stream, scope=scope))
+        coverage.update(export(recipe, selected_sha, selected_state["model"], stream, scope=scope))
 
     atomic(handoff, save)
     from recognition import strict
     strict(recipe.single(), load_state(handoff)["model"])
     write(out / "export.json", dict(**coverage, serialized_export_strict_reload=True,
                                     selected=best, handoff_sha256=sha(handoff), identity=identity,
+                                    selected_checkpoint_identity=selected_identity,
                                     scope=scope))
     tokenizer = out / "tokenizer"
     tokenizer.mkdir()
@@ -128,17 +149,23 @@ def bundle(args, out):
 
     audit_files = [args.audit / name for name in ("audit.json", "transfer.json", "architecture-contract.json")]
     audit_command = args.audit / "command.json"
-    frozen_files = [args.frozen / name for name in
-                    ("frozen.json", "train.jsonl", "validation.jsonl", "test.jsonl", "exclusions.jsonl")]
-    for split, expected in data["manifests"].items():
-        verify(args.frozen / f"{split}.jsonl", expected)
+    splits = ("train", "validation") if second_epoch is not None else ("train", "validation", "test")
+    frozen_files = [args.frozen / "frozen.json"]
+    if second_epoch is None:
+        frozen_files.append(args.frozen / "exclusions.jsonl")
+    frozen_files.extend(verify(args.frozen / f"{split}.jsonl", data["manifests"][split]) for split in splits)
     fit_files = [args.latest.parent / name for name in
-                 ("fit.json", "updates.jsonl", "runtime.json", "command.json")]
+                 ("fit.json", "updates.jsonl", "runtime.json", "command.json", "second-epoch-baseline.json")]
     fit_files = [path for path in fit_files if path.is_file()]
     # Keep baseline and selected model recoverable as well as the resume cursor.
     baseline = RUNS / state["history"][0]["checkpoint"]
     baseline_receipt = baseline.with_name("checkpoint-000000.json")
     verify(baseline, read(baseline_receipt)["sha256"])
+    resume_models = [baseline, selected, args.latest]
+    if second_epoch is not None:
+        second_epoch_baseline = state["second_epoch_baseline"]
+        parent = RUNS / second_epoch_baseline["checkpoint"]
+        resume_models.append(verify(parent, second_epoch["parent_checkpoint_sha256"]))
     evaluation_receipts = [RUNS / entry["checkpoint"] for entry in state["history"]]
     evaluation_receipts = [path.with_name(f"checkpoint-{int(path.stem.split('-')[-1]):06}.json")
                            for path in evaluation_receipts]
@@ -147,15 +174,15 @@ def bundle(args, out):
     # Include first-update evidence from the original one-step attempt and
     # aggregate fit summaries from any parent attempts in this lineage.
     for path in evaluation_receipts:
-        for name in ("fit.json", "runtime.json", "updates.jsonl", "command.json"):
+        for name in ("fit.json", "runtime.json", "updates.jsonl", "command.json", "second-epoch-baseline.json"):
             file = path.parent / name
             if file.is_file():
                 aggregate.append(file)
     review = out / "review.tar.gz"
     pack(review, list(dict.fromkeys(aggregate)))
     recovery = out / "PRIVATE-recovery.tar.gz"
-    pack(recovery, list(dict.fromkeys([*aggregate, *frozen_files, baseline, selected,
-                                      args.latest, handoff, warm_start, *sorted(tokenizer.iterdir())])))
+    pack(recovery, list(dict.fromkeys([*aggregate, *frozen_files, *resume_models,
+                                      handoff, warm_start, *sorted(tokenizer.iterdir())])))
     write(out / "bundle-index.json", dict(review_sha256=sha(review), private_recovery_sha256=sha(recovery),
                                          latest=under_home(args.latest), selected=under_home(selected),
                                          audit=under_home(args.audit), frozen=under_home(args.frozen), scope=scope))
@@ -174,6 +201,7 @@ def main():
     freeze_mode.add_argument("--gate", type=Path, help="Approved data gate receipt for the full protocol")
     freeze_mode.add_argument("--mini-ledgers", type=Path, help="Directory of pinned mini ledgers")
     parser.add_argument("--one-epoch", action="store_true", help="Freeze for one complete exploratory CV27 epoch")
+    parser.add_argument("--second-epoch", action="store_true", help="Restore, fit or bundle the exploratory second epoch")
     parser.add_argument("--stop", type=int)
     parser.add_argument("--authorized", action="store_true")
     args = parser.parse_args()
@@ -202,6 +230,13 @@ def main():
     data_gate = None
     if args.stage in ("restore-clips", "fit", "bundle", "final-test"):
         data_gate = frozen_receipt(args.frozen)["gate"]
+    second_epoch = None
+    if args.second_epoch and args.stage != "restore":
+        if args.stage not in ("fit", "bundle") or data_gate != EPOCH_GATE:
+            parser.error("--second-epoch requires restore, or fit/bundle with the original first-epoch freeze")
+        if args.stage == "fit" and args.resume is None:
+            parser.error("--second-epoch fit requires --resume")
+        second_epoch = read(EPOCH2_PATH)
     if args.stage == "final-test" and data_gate != "APPROVED":
         parser.error("final-test requires the approved quality gate")
     if args.stage == "bundle" and data_gate == TECHNICAL_GATE:
@@ -210,7 +245,7 @@ def main():
         if data_gate == TECHNICAL_GATE and (args.stop != 1 or args.resume is not None):
             parser.error("Technical freeze permits exactly one optimizer step from warm-start, without resume")
         if data_gate == EPOCH_GATE and args.stop is not None:
-            parser.error("The first-epoch step budget is derived from the training manifest")
+            parser.error("The full-epoch step budget is derived from the training manifest")
         if data_gate == "APPROVED" and args.stop is None:
             parser.error("fit with the approved quality gate requires --stop")
     out = RUNS / args.attempt / args.stage
@@ -226,12 +261,12 @@ def main():
             args.archive.parent.mkdir(parents=True, exist_ok=True)
         acquire(args.archive, sys.stdin.readline().rstrip("\r\n"), out / "acquisition.json")
     elif args.stage == "restore":
-        manifest = restore(args.recovery)
+        manifest = restore(args.recovery, train_validation_only=args.second_epoch)
         write(out / "restore.json", dict(recovery_sha256=sha(args.recovery), files=manifest))
     elif args.stage == "freeze":
         freeze(args.candidates, args.gate, out, mini_ledgers=args.mini_ledgers, one_epoch=args.one_epoch)
     elif args.stage == "bundle":
-        bundle(args, out)
+        bundle(args, out, second_epoch)
     elif args.stage == "restore-clips":
         from fit import load_frozen
         verify(args.archive, DATASET["archive_sha256"])
@@ -249,7 +284,7 @@ def main():
             verify(args.clips / name, digest)
         write(out / "restore-clips.json", dict(verified_clips=len(expected), extracted=len(missing)))
     else:
-        from fit import Frontend, best_of, fingerprint, load_frozen, load_state, measure, runtime, train
+        from fit import Frontend, best_of, load_frozen, load_state, measure, runtime, train
         from recognition import Recipe, initialize, persian_tokenizer, strict
 
         sp, _ = persian_tokenizer()
@@ -265,16 +300,11 @@ def main():
                   source_sha256=CFG["source_sha256"], checkpoint_sha256=BASE["assets"]["exp/surt_base/pretrained.pt"],
                   warm_start_sha256=sha(artifact), environment=env, model_args=CFG["base_args"]))
         else:
-            warm_start = certification(args.audit)
-            identity = fingerprint(args.frozen, head(ROOT), sha(warm_start))
+            warm_start, identity = training_identity(args, second_epoch)
             frontend = Frontend(args.clips)
             if args.stage == "fit":
-                if args.resume is not None:
-                    parent = load_state(args.resume, identity)
-                    verify(args.resume, read(args.resume.with_name(f'checkpoint-{parent["step"]:06}.json'))["sha256"])
-                    del parent
                 train(recipe, frontend, args.frozen, sp, out, identity=identity, warm_start=warm_start,
-                      resume=args.resume, stop=args.stop, checkpoint_root=RUNS)
+                      resume=args.resume, stop=args.stop, checkpoint_root=RUNS, second_epoch=second_epoch)
             else:
                 state = load_state(args.latest, identity)
                 winner = best_of(state["history"])

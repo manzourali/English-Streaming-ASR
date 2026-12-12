@@ -1,0 +1,6 @@
+{
+  "parent_project_sha": "98499e3fd28ba0a0635a1e316059db998e5eff7b",
+  "parent_checkpoint_sha256": "3e6db31b808c236e2890e2462ff321cbdd45fb77adeb4df114e68d1cbc7991eb",
+  "frozen_sha256": "7b9e7252191406a9da794a0de3097377de1fdc6b46578ea2e0e0416fb744dcc6",
+  "validation_offsets": [100, 500, 1500, 3000, 4500, 6000, 7500]
+}

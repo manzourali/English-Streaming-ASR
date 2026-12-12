@@ -131,6 +131,35 @@ ALLOW_BUNDLE = True
 
 اگر سشن پیش از پایان epoch قطع شد، آخرین `step-*.pt` دارای `checkpoint-*.json` با strict reload موفق را نگه دارید. اگر خروجی ذخیره‌شده read-only است، پوشه‌های `runs/<attempt>/` مربوط به freeze، audit و همهٔ فراخوان‌های fit در این epoch را با حفظ مسیر نسبی به `/kaggle/working/surt-cv27-phase1/runs/` برگردانید. روی همان SHA و `ONE_EPOCH = True` بمانید، برای fit یک `ATTEMPT_OVERRIDE` تازه بگذارید و `AUDIT_DIR`، `FROZEN_DIR` و `RESUME_PT` را به خروجی‌های معتبر epoch اشاره دهید. سلول ۶ همان ترتیب کلیپ و cursor optimizer را ادامه می‌دهد.
 
+## epoch دوم کنترل‌شده
+
+این مسیر از checkpoint `step-007603.pt` اجرای `cv27-p1-first-epoch-01` با SHA پین‌شده در `configs/surt_cv27_phase1/epoch2.json` شروع می‌کند. وزن‌ها، AdamW و وضعیت RNG از همان فایل بازیابی می‌شوند. کد اجرا از SHA پوش‌شدهٔ جدید است و سازگاری ورودی‌ها با اجرای قبلی از طریق SHA checkpoint، freeze، توکنایزر، تنظیمات، Icefall و warm start کنترل می‌شود.
+
+نوت‌بوک ۱۸ جدید را در همان سشن یا یک سشن خصوصی تازه با GPU استفاده کنید. خروجی `cv27-download` را متصل کنید و سلول پیدا کردن آرشیو را اجرا کنید. در سلول تنظیمات این مقادیر را وارد کنید:
+
+```python
+PROJECT_SHA = "<full pushed SHA containing the second-epoch support>"
+ATTEMPT_OVERRIDE = "cv27-p1-second-epoch-01"
+SECOND_EPOCH = True
+ONE_EPOCH = False
+TECHNICAL_ONE_STEP = False
+GATE_JSON = ""
+RESUME_PT = ""  # Default resolves to the pinned step-007603.pt
+ALLOW_SETUP = True
+ALLOW_FIT = True
+ALLOW_BUNDLE = True
+```
+
+۱. سلول تنظیمات و بخش **۱** را اجرا کنید. مسیرهای `AUDIT_DIR` و `FROZEN_DIR` از اجرای epoch اول گرفته می‌شوند. در سشن فعلی با فایل‌ها و cache موجود، مستقیم به بخش **۶** بروید.
+
+۲. در سشن تازه، بستهٔ خصوصی epoch اول را با Add Input متصل کنید. مسیر فایل `PRIVATE-recovery.tar.gz` را در `RECOVERY` بگذارید، `ALLOW_RESTORE = True` را فعال و سلول تنظیمات را دوباره اجرا کنید. بعد از بخش **۱**، سلول اول بخش **۵** فایل‌ها را در مسیرهای اصلی بازیابی می‌کند. اگر نسخهٔ خصوصی متصل cache دارد، `SAVED_PHASE_DIR` را روی پوشهٔ متصل `surt-cv27-phase1` بگذارید. اگر cache ندارید، `USE_SAVED_CLIPS = False` و سلول دوم بخش **۵** را اجرا کنید تا فقط کلیپ‌های train و validation از آرشیوِ متصل بازیابی شوند. بخش‌های **۲ تا ۴** برای این مسیر لازم نیستند.
+
+۳. بخش **۶** پیش از update اول، گام ۷٬۶۰۳ را روی همان ۲۵۶ کلیپ ثابت validation دوباره ارزیابی می‌کند. validation در گام‌های ۷٬۷۰۳، ۸٬۱۰۳، ۹٬۱۰۳، ۱۰٬۶۰۳، ۱۲٬۱۰۳، ۱۳٬۶۰۳، ۱۵٬۱۰۳ و ۱۵٬۲۰۶ تکرار می‌شود. `fit.json` تعداد متن‌های خالی، توکن‌های خروجی، WER و CER همراه شمار خطا و مرجع، loss، و شاهد بازیابی optimizer را ثبت می‌کند. پایان موفق با `second_epoch_complete: true`، `second_epoch_train_utterances: 30411` و `durable_optimizer_step: 15206` مشخص می‌شود.
+
+۴. بخش **۷** گزارش و بستهٔ بازیابی خصوصی می‌سازد. `persian-recognizer.pt` با کمترین WER، سپس CER، از بین checkpointهای آموزش‌دیدهٔ هر دو epoch انتخاب می‌شود. `second_epoch_selected` بهترین گام خود epoch دوم را جداگانه ثبت می‌کند. آخرین checkpoint کامل و optimizer در `PRIVATE-recovery.tar.gz` هستند. برای بازبینی `fit.json` و `export.json` کافی‌اند. مسیر epoch دوم فقط روی validation امتیاز می‌دهد و test در خروجی بازیابی این مسیر هم وارد نمی‌شود.
+
+اگر بخش **۶** قطع شد، `step-*.pt` دارای `checkpoint-*.json` با strict reload موفق و پوشه‌های مرتبط fit را در مسیر نسبی اصلی نگه دارید. با همان SHA و `SECOND_EPOCH = True`، یک `ATTEMPT_OVERRIDE` تازه بگذارید و `RESUME_PT` را روی آخرین checkpoint معتبر epoch دوم تنظیم کنید. هدف همچنان گام ۱۵٬۲۰۶ است.
+
 ## ممیزی decoder بعد از یک epoch
 
 برای اجرای `cv27-p1-first-epoch-01`، سلول بخش ۸ نوت‌بوک ۱۸ را پس از بخش ۷ در همان سشن اجرا کنید. در نشست تازه، بخش ۱ را با SHA اصلی آموزش `98499e3fd28ba0a0635a1e316059db998e5eff7b` اجرا کنید. `EPOCH_ROOT` در سلول ممیزی باید مسیر اجرای بازیابی‌شده با پوشه‌های `fit/`، `freeze/` و `audit/` باشد. سلول مسیر کلیپ‌ها را از `CLIPS` تنظیمات می‌گیرد. cache نسخهٔ خصوصی یا کلیپ‌های بازیابی‌شدهٔ validation از همان آرشیو متصل کافی‌اند.
