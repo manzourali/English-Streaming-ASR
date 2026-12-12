@@ -113,39 +113,53 @@ def decode_train(model, recipe, features, examples, sp, step, out):
                 cer=counts["character_errors"] / counts["reference_characters"])
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("policy", "receipt", "epoch-one", "icefall", "clips", "out"):
-        parser.add_argument(f"--{arg}", type=Path, required=True)
-    args = parser.parse_args()
-    policy = read(args.policy)
-    if head(ROOT) != policy["training_project_sha"]:
-        raise ValueError("Unexpected Phase 1 project checkout")
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    environment = runtime()
+def training_rank(row):
+    return -row["exact_matches"], row["wer"], row["cer"], row["step"]
+
+
+def save_and_reload(recipe, path, state):
+    atomic(path, lambda stream: torch.save(state, stream))
+    reloaded = load_state(path)
+    strict(recipe.single(), reloaded["model"])
+    if any(not torch.equal(value, reloaded["model"][key]) for key, value in state["model"].items()):
+        raise ValueError("Reloaded parameters differ from the saved model")
+    return dict(step=state["step"], sha256=sha(path), strict_model_reload=True, file=path.name)
+
+
+def start_model(recipe, warm_state, *, reset_predictor):
+    random.seed(CFG["seed"])
+    torch.manual_seed(CFG["seed"])
+    model = recipe.single()
+    strict(model, warm_state)
+    if reset_predictor:
+        # Build the same pinned Predictor with its constructor's fresh initialization.
+        python_rng = random.getstate()
+        try:
+            with torch.random.fork_rng(devices=[0]):
+                torch.manual_seed(CFG["seed"])
+                fresh = recipe.upstream.get_decoder_model(recipe.params)
+        finally:
+            random.setstate(python_rng)
+        strict(model.decoder, fresh.state_dict())
+
+    changed = [key for key, value in model.state_dict().items() if not torch.equal(value, warm_state[key])]
+    predictor = [f"decoder.{key}" for key in model.decoder.state_dict()]
+    if sorted(changed) != (sorted(predictor) if reset_predictor else []):
+        raise ValueError(f"Unexpected changed tensors at initialization: {changed}")
+    return model.cuda(), dict(predictor_reset=reset_predictor, changed_tensors=changed,
+                              all_other_tensors_match_warm_start=True)
+
+
+def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity, policy, *, arm=None):
     started = time.monotonic()
     deadline = started + policy["max_seconds"]
-
-    sp, _ = persian_tokenizer()
-    examples, frozen = reviewed_records(args, policy, sp)
-    warm_path = certification(args.epoch_one / "audit", policy["warm_start_project_sha"])
-    verify(warm_path, policy["warm_start_sha256"])
-    recipe = Recipe(args.icefall)
-    streaming = args.icefall / STREAM
-    optimizer_path = verify(streaming / "optim.py", policy["upstream_optimizer_sha256"])
-    verify(streaming / "asr_datamodule.py", policy["upstream_datamodule_sha256"])
-    upstream = import_file("cv27_reference_optim", optimizer_path)
-
-    model = recipe.single()
-    strict(model, load_state(warm_path)["model"])
-    model.cuda()
+    prefix = f"{arm} " if arm else ""
+    model, initialization = start_model(recipe, warm_state, reset_predictor=arm == "B")
     optimizer = upstream.ScaledAdam(model.parameters(), lr=policy["optimizer"]["base_lr"],
                                     clipping_scale=policy["optimizer"]["clipping_scale"],
                                     parameters_names=[[name for name, _ in model.named_parameters()]])
     scheduler = upstream.Eden(optimizer, **policy["eden"])
-    frontend = Frontend(args.clips)
     torch.cuda.reset_peak_memory_stats()
-    features = cache_features(frontend, examples)
     cut_set = CutSet.from_cuts(MonoCut(id=number, start=0.0, duration=row["duration_seconds"], channel=0)
                                for number, row in examples.items())
     sampler = SimpleCutSampler(cut_set, max_duration=policy["max_batch_seconds"], shuffle=True,
@@ -158,30 +172,29 @@ def main():
     interval_losses = Counter()
     interval_clips = 0
     first_update = None
-
-    identity = dict(project_sha=head(ROOT), icefall_sha=CFG["icefall_revision"],
-                    runner_sha256=sha(Path(__file__)), policy_sha256=sha(args.policy),
-                    warm_start_sha256=policy["warm_start_sha256"],
-                    frozen_sha256=policy["frozen_sha256"], train_sha256=frozen["manifests"]["train"],
-                    listening_receipt_sha256=policy["listening_receipt_sha256"],
-                    tokenizer_sha256=FA_PIN["sha256"])
-    write(args.out / "run.json", dict(identity=identity, environment=environment, command=sys.argv,
-          seed=CFG["seed"], feature_options=frontend.options, policy=policy))
+    best_entry = best_model_state = None
+    arm_identity = dict(**identity, arm=arm, initialization=initialization)
 
     def measure(step, epoch):
+        nonlocal best_entry, best_model_state
         python_rng = random.getstate()
         try:
             with torch.random.fork_rng(devices=[0]):
-                counts = decode_train(model, recipe, features, examples, sp, step, args.out)
+                counts = decode_train(model, recipe, features, examples, sp, step, out)
         finally:
             random.setstate(python_rng)
         entry = dict(step=step, epoch_index=epoch, learning_rate=optimizer.param_groups[0]["lr"],
-                     train_clips_seen=sum(visits.values()), **counts,
+                     train_clips_seen=sum(visits.values()), batch_order_sha256=schedule_hash.hexdigest(), **counts,
                      train_loss_per_clip={name: value / interval_clips for name, value in interval_losses.items()}
                      if interval_clips else None)
         history.append(entry)
-        write(args.out / f"metrics-{step:06}.json", entry)
-        print(f"Step {step:>4}/{policy['max_steps']} | exact {counts['exact_matches']}/8"
+        write(out / f"metrics-{step:06}.json", entry)
+        if step and (best_entry is None or training_rank(entry) < training_rank(best_entry)):
+            best_entry = entry
+            if arm:
+                best_model_state = {key: value.detach().to(device="cpu", copy=True)
+                                    for key, value in model.state_dict().items()}
+        print(f"{prefix}Step {step:>4}/{policy['max_steps']} | exact {counts['exact_matches']}/8"
               f" | empty {counts['empty_texts']}/8 | WER {counts['wer']:.2%} | CER {counts['cer']:.2%}"
               f" | LR {entry['learning_rate']:.3g}", flush=True)
 
@@ -246,11 +259,11 @@ def main():
                 measure(step, epoch)
                 interval_losses.clear()
                 interval_clips = 0
-                if history[-1]["exact_matches"] == len(examples):
+                if arm is None and history[-1]["exact_matches"] == len(examples):
                     reason = "all_eight_exact"
             elif step % 50 == 0:
                 elapsed = time.monotonic() - started
-                print(f"Training {step}/{policy['max_steps']} | elapsed {elapsed / 60:.1f} min", flush=True)
+                print(f"{prefix}Training {step}/{policy['max_steps']} | elapsed {elapsed / 60:.1f} min", flush=True)
             if reason or step >= policy["max_steps"]:
                 reason = reason or "step_budget"
                 break
@@ -263,39 +276,106 @@ def main():
 
     if history[-1]["step"] != step:
         measure(step, epoch)
-    if step and history[-1]["exact_matches"] == len(examples):
+    if arm is None and step and history[-1]["exact_matches"] == len(examples):
         reason = "all_eight_exact"
     if first_update is None:
         raise RuntimeError("The time budget expired before the first optimizer update")
     if {value["step"] for value in optimizer.state.values()} != {step}:
         raise ValueError("ScaledAdam and the training loop disagree on the update count")
     torch.cuda.synchronize()
-    if shutil.disk_usage(args.out).free < FIT["min_free_bytes"]:
+    if shutil.disk_usage(out).free < FIT["min_free_bytes"]:
         raise OSError("Working disk is below the checkpoint reserve")
-    checkpoint = args.out / f"PRIVATE-step-{step:06}.pt"
+    checkpoint = out / f"PRIVATE-step-{step:06}.pt"
     model_state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
-    state = dict(step=step, epoch_index=epoch, identity=identity, model=model_state,
+    state = dict(step=step, epoch_index=epoch, identity=arm_identity if arm else identity, model=model_state,
                  optimizer=optimizer.state_dict(), scheduler=scheduler.state_dict(), sampler=sampler.state_dict(),
                  python_rng=random.getstate(), torch_rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state())
-    atomic(checkpoint, lambda stream: torch.save(state, stream))
-    reloaded = load_state(checkpoint)
-    strict(recipe.single(), reloaded["model"])
-    if any(not torch.equal(value, reloaded["model"][key]) for key, value in model_state.items()):
-        raise ValueError("Reloaded parameters differ from the saved model")
+    checkpoint_receipt = save_and_reload(recipe, checkpoint, state)
+    best_checkpoint = None
+    if arm:
+        path = out / f"PRIVATE-best-step-{best_entry['step']:06}.pt"
+        best_checkpoint = save_and_reload(recipe, path, dict(step=best_entry["step"], model=best_model_state,
+                                                            identity=arm_identity, train_metrics=best_entry))
+    return dict(arm=arm, initialization=initialization, trained_clips=len(examples), steps=step, stop_reason=reason,
+                control_passed=best_entry["exact_matches"] == len(examples),
+                completed_train_passes=completed_epochs, visits_min=min(visits.values()),
+                visits_max=max(visits.values()), batch_size_histogram=dict(batch_sizes),
+                max_measured_batch_seconds=max_batch_duration, batch_order_sha256=schedule_hash.hexdigest(),
+                first_update=first_update, best_measured_train_result=best_entry, history=history,
+                checkpoint=checkpoint_receipt, best_checkpoint=best_checkpoint,
+                peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(), elapsed_seconds=time.monotonic() - started)
 
-    best = min(history[1:], key=lambda row: (-row["exact_matches"], row["wer"], row["cer"], row["step"]))
-    report = args.out / "icefall-eight-clip.json"
-    write(report, dict(scope="cv27_eight_reviewed_train_clips", identity=identity, environment=environment,
-          policy=policy, seed=CFG["seed"], sampler="lhotse.SimpleCutSampler", data_augmentation=False,
-          scorer=dict(decoder="Icefall greedy", max_symbols_per_frame=FIT["decode_max_symbols_per_frame"],
-                      normalization="Phase 1 Persian normalization"),
-          trained_clips=len(examples), steps=step, stop_reason=reason, control_passed=reason == "all_eight_exact",
-          completed_train_passes=completed_epochs, visits_min=min(visits.values()), visits_max=max(visits.values()),
-          batch_size_histogram=dict(batch_sizes), max_measured_batch_seconds=max_batch_duration,
-          batch_order_sha256=schedule_hash.hexdigest(), first_update=first_update,
-          best_measured_train_result=best, history=history,
-          checkpoint=dict(step=step, sha256=sha(checkpoint), strict_model_reload=True),
-          peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(), elapsed_seconds=time.monotonic() - started))
+
+def paired_results(a, b, step_budget):
+    if (a["steps"] != step_budget or b["steps"] != step_budget
+            or a["batch_order_sha256"] != b["batch_order_sha256"]):
+        raise ValueError("Both arms must complete the same full batch sequence")
+    shared = ("step", "batch_order_sha256", "epoch_index", "learning_rate", "train_clips_seen",
+              "reference_words", "reference_characters")
+    deltas = []
+    for left, right in zip(a["history"], b["history"], strict=True):
+        if any(left[key] != right[key] for key in shared):
+            raise ValueError("Batch, scheduler or reference mismatch at a paired measurement")
+        deltas.append(dict(step=left["step"], exact_matches=right["exact_matches"] - left["exact_matches"],
+                           empty_texts=right["empty_texts"] - left["empty_texts"],
+                           word_errors=right["word_errors"] - left["word_errors"],
+                           character_errors=right["character_errors"] - left["character_errors"]))
+    return deltas
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("policy", "receipt", "epoch-one", "icefall", "clips", "out"):
+        parser.add_argument(f"--{arg}", type=Path, required=True)
+    parser.add_argument("--predictor-ab", action="store_true")
+    args = parser.parse_args()
+    policy = read(args.policy)
+    if head(ROOT) != policy["training_project_sha"]:
+        raise ValueError("Unexpected Phase 1 project checkout")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    environment = runtime()
+    sp, _ = persian_tokenizer()
+    examples, frozen = reviewed_records(args, policy, sp)
+    warm_path = certification(args.epoch_one / "audit", policy["warm_start_project_sha"])
+    verify(warm_path, policy["warm_start_sha256"])
+    recipe = Recipe(args.icefall)
+    streaming = args.icefall / STREAM
+    optimizer_path = verify(streaming / "optim.py", policy["upstream_optimizer_sha256"])
+    verify(streaming / "asr_datamodule.py", policy["upstream_datamodule_sha256"])
+    upstream = import_file("cv27_reference_optim", optimizer_path)
+    warm_state = load_state(warm_path)["model"]
+    frontend = Frontend(args.clips)
+    features = cache_features(frontend, examples)
+    identity = dict(project_sha=head(ROOT), icefall_sha=CFG["icefall_revision"],
+                    runner_sha256=sha(Path(__file__)), policy_sha256=sha(args.policy),
+                    warm_start_sha256=policy["warm_start_sha256"],
+                    frozen_sha256=policy["frozen_sha256"], train_sha256=frozen["manifests"]["train"],
+                    listening_receipt_sha256=policy["listening_receipt_sha256"], tokenizer_sha256=FA_PIN["sha256"])
+    inputs = dict(identity=identity, environment=environment, policy=policy, seed=CFG["seed"],
+                  sampler="lhotse.SimpleCutSampler", data_augmentation=False,
+                  scorer=dict(decoder="Icefall greedy", max_symbols_per_frame=FIT["decode_max_symbols_per_frame"],
+                              normalization="Phase 1 Persian normalization"))
+    write(args.out / "run.json", dict(**inputs, command=sys.argv, feature_options=frontend.options,
+                                     predictor_ab=args.predictor_ab))
+    if args.predictor_ab:
+        arms = {}
+        for arm in ("A", "B"):
+            out = args.out / arm
+            out.mkdir()
+            result = run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity, policy, arm=arm)
+            write(out / "arm.json", result)
+            if result["steps"] != policy["max_steps"]:
+                raise TimeoutError(f"Arm {arm} ended before the paired update budget. See its arm.json.")
+            arms[arm] = result
+        deltas = paired_results(arms["A"], arms["B"], policy["max_steps"])
+        report = args.out / "predictor-init-ab.json"
+        write(report, dict(scope="cv27_eight_reviewed_train_clips_predictor_initialization_ab", **inputs,
+                           arms=arms, matched_batch_order=True, deltas_b_minus_a=deltas,
+                           passing_arms=[arm for arm, result in arms.items() if result["control_passed"]]))
+    else:
+        result = run_arm(args.out, recipe, upstream, warm_state, sp, examples, features, identity, policy)
+        report = args.out / "icefall-eight-clip.json"
+        write(report, dict(scope="cv27_eight_reviewed_train_clips", **inputs, **result))
     print(f"Share only the aggregate report: {report}", flush=True)
 
 
