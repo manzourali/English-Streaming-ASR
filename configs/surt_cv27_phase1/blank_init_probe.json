@@ -1,0 +1,11 @@
+{
+  "training_project_sha": "62ea30a99e621c26b2f73b275207b2b8705ceead",
+  "warm_start_project_sha": "98499e3fd28ba0a0635a1e316059db998e5eff7b",
+  "warm_start_sha256": "91e9a5b556d246e75c439e3ec050ef7a0b38aa87779b2ddefdce1049749c8979",
+  "frozen_sha256": "7b9e7252191406a9da794a0de3097377de1fdc6b46578ea2e0e0416fb744dcc6",
+  "steps_per_arm": 2000,
+  "validation_steps": [0, 500, 1000, 2000],
+  "progress_interval": 100,
+  "session_seconds": 2400,
+  "reset_seed": 20261210
+}
