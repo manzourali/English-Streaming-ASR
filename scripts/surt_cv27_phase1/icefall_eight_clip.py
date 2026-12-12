@@ -150,6 +150,47 @@ def start_model(recipe, warm_state, *, reset_predictor):
                               all_other_tensors_match_warm_start=True)
 
 
+def describe_update_failure(model, optimizer, *, step, stage, epoch, batch_size, duration,
+                            loss_sums, gradient_norm, preceding_updates):
+    damaged = []
+    gradient_peaks = []
+    norms = []
+    for name, parameter in model.named_parameters():
+        if not parameter.isfinite().all().item():
+            damaged.append(dict(parameter=name, tensor="parameter"))
+        for key, value in optimizer.state.get(parameter, {}).items():
+            if isinstance(value, torch.Tensor) and not value.isfinite().all().item():
+                damaged.append(dict(parameter=name, tensor=f"optimizer.{key}"))
+        if parameter.grad is None:
+            continue
+        gradient = parameter.grad.detach()
+        finite = gradient.isfinite()
+        if not finite.all().item():
+            damaged.append(dict(parameter=name, tensor="gradient", nan=gradient.isnan().sum().item(),
+                                infinity=gradient.isinf().sum().item()))
+        else:
+            norms.append(torch.linalg.vector_norm(gradient, dtype=torch.float64).item())
+            gradient_peaks.append(dict(parameter=name, max_absolute_value=gradient.abs().max().item()))
+    norm64 = math.hypot(*norms) if norms else 0.0
+    has_nonfinite_gradient = any(row["tensor"] == "gradient" for row in damaged)
+    if stage == "loss":
+        kind = "nonfinite_loss"
+    elif has_nonfinite_gradient:
+        kind = "nonfinite_gradient_values"
+    elif norm64 == 0:
+        kind = "zero_gradient"
+    else:
+        kind = "float32_norm_overflow_or_underflow"
+    return dict(kind=kind, failed_step=step, completed_updates=step - 1, epoch_index=epoch,
+                batch_clips=batch_size, batch_duration_seconds=duration, loss_sums=loss_sums,
+                current_optimizer_lr=optimizer.param_groups[0]["lr"],
+                gradient_norm_fp32=gradient_norm if gradient_norm is None or math.isfinite(gradient_norm) else None,
+                gradient_norm_fp64=None if has_nonfinite_gradient or stage == "loss" else norm64,
+                nonfinite_tensors=damaged,
+                largest_finite_gradients=sorted(gradient_peaks, key=lambda row: -row["max_absolute_value"])[:8],
+                preceding_updates=preceding_updates)
+
+
 def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity, policy, *, arm=None):
     started = time.monotonic()
     deadline = started + policy["max_seconds"]
@@ -174,6 +215,7 @@ def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity,
     first_update = None
     best_entry = best_model_state = None
     arm_identity = dict(**identity, arm=arm, initialization=initialization)
+    preceding_updates = []
 
     def measure(step, epoch):
         nonlocal best_entry, best_model_state
@@ -227,12 +269,27 @@ def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity,
             lengths = torch.tensor([f.shape[0] for f in batch], device=x.device)
             labels = k2.RaggedTensor([examples[number]["labels"] for number in numbers]).to(x.device)
             model.train()
-            combined, loss_sums = recipe_loss(model, x, lengths, labels, step, policy["loss_warmup_steps"])
-            combined.backward()
-            norms = [p.grad.detach().norm() for p in model.parameters() if p.grad is not None]
-            norm = torch.stack(norms).norm().item() if norms else 0.0
-            if not math.isfinite(norm) or norm <= 0:
-                raise FloatingPointError(f"Nonfinite or zero gradient at step {step}")
+            loss_sums = norm = None
+            stage = "loss"
+            try:
+                combined, loss_sums = recipe_loss(model, x, lengths, labels, step, policy["loss_warmup_steps"])
+                stage = "gradient"
+                combined.backward()
+                norms = [p.grad.detach().norm() for p in model.parameters() if p.grad is not None]
+                norm = torch.stack(norms).norm().item() if norms else 0.0
+                if not math.isfinite(norm) or norm <= 0:
+                    raise FloatingPointError(f"Nonfinite or zero gradient at step {step}")
+            except FloatingPointError:
+                if arm is None:
+                    raise
+                failure = describe_update_failure(model, optimizer, step=step, stage=stage, epoch=epoch,
+                                                  batch_size=len(numbers), duration=duration, loss_sums=loss_sums,
+                                                  gradient_norm=norm, preceding_updates=preceding_updates)
+                write(out / "numeric-failure.json", failure)
+                print(f"{prefix}Stopped before update {step} | {failure['kind']}", flush=True)
+                return dict(arm=arm, initialization=initialization, trained_clips=len(examples), steps=step - 1,
+                            stop_reason="numeric_failure", control_passed=False, first_update=first_update,
+                            numeric_failure=failure, history=history, elapsed_seconds=time.monotonic() - started)
             if step == 1:
                 name, parameter = next((name, p) for name, p in model.named_parameters()
                                        if p.grad is not None and torch.count_nonzero(p.grad).item())
@@ -244,6 +301,9 @@ def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity,
             scheduler.step_batch(step)
             optimizer.step()
             optimizer.zero_grad()
+            preceding_updates.append(dict(step=step, gradient_norm=norm, loss_sums=loss_sums,
+                                          learning_rate=optimizer.param_groups[0]["lr"]))
+            preceding_updates = preceding_updates[-8:]
             if step == 1:
                 change = (parameter.detach() - before).abs().max().item()
                 if not math.isfinite(change) or change <= 0:
@@ -323,12 +383,40 @@ def paired_results(a, b, step_budget):
     return deltas
 
 
+def reuse_control_arm(previous, inputs):
+    prior = read(previous / "run.json")
+    current_identity = inputs["identity"]
+    prior_identity = prior["identity"]
+    if (prior.get("predictor_ab") is not True
+            or any(prior_identity[key] != value for key, value in current_identity.items() if key != "runner_sha256")
+            or any(prior[key] != inputs[key] for key in ("policy", "seed", "sampler", "scorer", "data_augmentation"))
+            or any(prior["environment"][key] != inputs["environment"][key]
+                   for key in ("versions", "gpu", "precision"))):
+        raise ValueError("The saved A attempt does not match the paired protocol and runtime")
+    verify(previous / "icefall_eight_clip.py", prior_identity["runner_sha256"])
+    path = previous / "A" / "arm.json"
+    arm = read(path)
+    if (arm["arm"] != "A" or arm["steps"] != inputs["policy"]["max_steps"]
+            or arm["initialization"]["predictor_reset"] or arm["initialization"]["changed_tensors"]):
+        raise ValueError("Expected a complete saved A arm with the original warm start")
+    for key in ("checkpoint", "best_checkpoint"):
+        checkpoint = arm[key]
+        filename = checkpoint["file"]
+        if Path(filename).name != filename or not checkpoint["strict_model_reload"]:
+            raise ValueError("Invalid saved A checkpoint receipt")
+        verify(path.parent / filename, checkpoint["sha256"])
+    return arm, dict(attempt=previous.name, arm_report_sha256=sha(path), runner_sha256=prior_identity["runner_sha256"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("policy", "receipt", "epoch-one", "icefall", "clips", "out"):
         parser.add_argument(f"--{arg}", type=Path, required=True)
     parser.add_argument("--predictor-ab", action="store_true")
+    parser.add_argument("--reuse-a", type=Path)
     args = parser.parse_args()
+    if args.reuse_a is not None and not args.predictor_ab:
+        parser.error("--reuse-a requires --predictor-ab")
     policy = read(args.policy)
     if head(ROOT) != policy["training_project_sha"]:
         raise ValueError("Unexpected Phase 1 project checkout")
@@ -359,19 +447,32 @@ def main():
                                      predictor_ab=args.predictor_ab))
     if args.predictor_ab:
         arms = {}
+        saved_a = None
+        if args.reuse_a is not None:
+            arms["A"], saved_a = reuse_control_arm(args.reuse_a, inputs)
+            print(f"Reused A | {arms['A']['steps']} completed updates | attempt {args.reuse_a.name}", flush=True)
         for arm in ("A", "B"):
+            if arm in arms:
+                continue
             out = args.out / arm
             out.mkdir()
             result = run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity, policy, arm=arm)
             write(out / "arm.json", result)
-            if result["steps"] != policy["max_steps"]:
-                raise TimeoutError(f"Arm {arm} ended before the paired update budget. See its arm.json.")
             arms[arm] = result
-        deltas = paired_results(arms["A"], arms["B"], policy["max_steps"])
+            if result["steps"] != policy["max_steps"]:
+                break
+        complete = set(arms) == {"A", "B"} and all(
+            result["steps"] == policy["max_steps"] for result in arms.values())
+        deltas = paired_results(arms["A"], arms["B"], policy["max_steps"]) if complete else None
         report = args.out / "predictor-init-ab.json"
         write(report, dict(scope="cv27_eight_reviewed_train_clips_predictor_initialization_ab", **inputs,
-                           arms=arms, matched_batch_order=True, deltas_b_minus_a=deltas,
-                           passing_arms=[arm for arm, result in arms.items() if result["control_passed"]]))
+                           status="complete" if complete else "incomplete", reused_a=saved_a, arms=arms,
+                           matched_batch_order=True if complete else None, deltas_b_minus_a=deltas,
+                           passing_arms=[arm for arm, result in arms.items() if result["control_passed"]]
+                           if complete else None))
+        if not complete:
+            print(f"Share only the aggregate report: {report}", flush=True)
+            raise SystemExit(2)
     else:
         result = run_arm(args.out, recipe, upstream, warm_state, sp, examples, features, identity, policy)
         report = args.out / "icefall-eight-clip.json"
