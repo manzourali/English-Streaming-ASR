@@ -1,0 +1,11 @@
+{
+  "reference_runner_sha256": "4c0000b945705abbf64be84e77f77c1c08657f58276ba7af51f572d54fd26063",
+  "reference_policy_sha256": "03736b6071c6a4d886704f53b7918685b8f9b2178f8ed07279cbf50f6d49d586",
+  "train_clips": 4000,
+  "validation_clips": 256,
+  "validation_sha256": "ee9502db05b39b60ee6817ebc4046421f4baaa54966f74ca83b170d35552fe11",
+  "passes": 3,
+  "session_seconds": 2700,
+  "per_validation_seconds": 600,
+  "progress_updates": 100
+}
