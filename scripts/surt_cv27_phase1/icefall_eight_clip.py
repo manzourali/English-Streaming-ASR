@@ -1,0 +1,303 @@
+"""Fit the eight manually verified CV27 training clips from the Persian warm start."""
+
+import argparse
+from collections import Counter
+import hashlib
+import logging
+import math
+from pathlib import Path
+import random
+import shutil
+import sys
+import time
+
+import k2
+from lhotse import CutSet
+from lhotse.cut import MonoCut
+from lhotse.dataset import SimpleCutSampler
+from lhotse.utils import fix_random_seed
+import torch
+from torch.nn.utils.rnn import pad_sequence
+
+from fit import FIT, Frontend, load_frozen, load_state, runtime
+from phase_common import CFG, FA_PIN, ROOT, atomic, head, normalize_text, read, sha, verify, write, write_rows
+from recognition import Recipe, STREAM, import_file, persian_tokenizer, strict
+from run import certification
+from streaming_asr.metrics.asr import _edit_distance
+
+
+def reviewed_records(args, policy, sp):
+    frozen = args.epoch_one / "freeze"
+    receipt = read(verify(args.receipt, policy["listening_receipt_sha256"]))
+    data = read(verify(frozen / "frozen.json", policy["frozen_sha256"]))
+    if (receipt["scope"] != "train_memorization_control"
+            or receipt["human_audio_reference_match"] is not True
+            or receipt["frozen_sha256"] != policy["frozen_sha256"]
+            or receipt["train_sha256"] != data["manifests"]["train"]
+            or Path(receipt["train_manifest"]) != frozen / "train.jsonl"
+            or Path(receipt["clip_root"]).resolve() != args.clips.resolve()):
+        raise ValueError("Listening receipt does not match the frozen train manifest and clip cache")
+    selected = receipt["selected"]
+    if (len(selected) != 8 or len({item["number"] for item in selected}) != 8
+            or len({item["source_id"] for item in selected}) != 8):
+        raise ValueError("The listening receipt must select exactly eight distinct train clips")
+    records = {row["source_id"]: row for row in load_frozen(frozen, "train")}
+    examples = {}
+    for item in selected:
+        row = records[item["source_id"]]
+        text = row["text_normalized"]
+        if (row["split"] != "train" or row["exclusion"] or row["unknown"] != 0
+                or row["original_sha256"] != item["original_sha256"]
+                or not math.isfinite(row["duration_seconds"])
+                or not 0 < row["duration_seconds"] <= policy["max_batch_seconds"]
+                or not text or not row["labels"]
+                or any(not 3 <= token < sp.vocab_size() for token in row["labels"])
+                or sp.encode(text, out_type=int) != row["labels"] or sp.decode(row["labels"]) != text):
+            raise ValueError(f"Frozen audio/reference or labels differ for reviewed item {item['number']}")
+        examples[str(item["number"])] = row
+    return examples, data
+
+
+def cache_features(frontend, examples):
+    features = {}
+    for number, row in examples.items():
+        x, lengths = frontend.batch([row])
+        capacity = ((lengths.item() - 7) // 2 + 1) // 2
+        if len(row["labels"]) > capacity:
+            raise ValueError(f"The reference cannot fit in the encoder frames for item {number}")
+        features[number] = x.squeeze(0)
+    return features
+
+
+def recipe_loss(model, x, lengths, labels, step, warm_steps):
+    # Match the pinned streaming train.compute_loss and keep reduction=sum.
+    simple, pruned = model(x=x, x_lens=lengths, y=labels, prune_range=FIT["prune_range"],
+                           am_scale=FIT["am_scale"], lm_scale=FIT["lm_scale"])
+    progress = min(step / warm_steps, 1.0)
+    simple_weight = 1.0 - (1.0 - FIT["simple_scale"]) * progress
+    pruned_weight = 0.1 + 0.9 * progress
+    combined = simple_weight * simple + pruned_weight * pruned
+    values = torch.stack((simple.detach(), pruned.detach(), combined.detach())).tolist()
+    if not all(math.isfinite(value) for value in values):
+        raise FloatingPointError(f"Nonfinite RNN-T loss at step {step}")
+    return combined, dict(zip(("simple", "pruned", "weighted"), values, strict=True))
+
+
+@torch.inference_mode()
+def decode_train(model, recipe, features, examples, sp, step, out):
+    model.eval()
+    counts = dict(exact_matches=0, empty_texts=0, emitted_tokens=0, word_errors=0,
+                  reference_words=0, character_errors=0, reference_characters=0)
+    private = []
+    for number, row in examples.items():
+        x = features[number].unsqueeze(0)
+        encoded, lengths = model.encoder(x, torch.tensor([x.shape[1]], device=x.device))
+        encoded = encoded[:, :lengths.item()]
+        if encoded.shape[1] == 0 or not encoded.isfinite().all().item():
+            raise FloatingPointError(f"Invalid encoder output for reviewed item {number} at step {step}")
+        ids = recipe.greedy(model, encoded, max_sym_per_frame=FIT["decode_max_symbols_per_frame"])
+        hyp = normalize_text(sp.decode(ids))
+        ref = row["text_normalized"]
+        ref_words, hyp_words = ref.split(), hyp.split()
+        ref_chars, hyp_chars = list("".join(ref_words)), list("".join(hyp_words))
+        counts["exact_matches"] += hyp == ref
+        counts["empty_texts"] += not hyp
+        counts["emitted_tokens"] += len(ids)
+        counts["word_errors"] += _edit_distance(ref_words, hyp_words)
+        counts["reference_words"] += len(ref_words)
+        counts["character_errors"] += _edit_distance(ref_chars, hyp_chars)
+        counts["reference_characters"] += len(ref_chars)
+        private.append(dict(number=int(number), reference=ref, hypothesis=hyp, token_ids=ids))
+    write_rows(out / f"PRIVATE-transcripts-{step:06}.jsonl", private)
+    return dict(**counts, wer=counts["word_errors"] / counts["reference_words"],
+                cer=counts["character_errors"] / counts["reference_characters"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("policy", "receipt", "epoch-one", "icefall", "clips", "out"):
+        parser.add_argument(f"--{arg}", type=Path, required=True)
+    args = parser.parse_args()
+    policy = read(args.policy)
+    if head(ROOT) != policy["training_project_sha"]:
+        raise ValueError("Unexpected Phase 1 project checkout")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    environment = runtime()
+    started = time.monotonic()
+    deadline = started + policy["max_seconds"]
+
+    sp, _ = persian_tokenizer()
+    examples, frozen = reviewed_records(args, policy, sp)
+    warm_path = certification(args.epoch_one / "audit", policy["warm_start_project_sha"])
+    verify(warm_path, policy["warm_start_sha256"])
+    recipe = Recipe(args.icefall)
+    streaming = args.icefall / STREAM
+    optimizer_path = verify(streaming / "optim.py", policy["upstream_optimizer_sha256"])
+    verify(streaming / "asr_datamodule.py", policy["upstream_datamodule_sha256"])
+    upstream = import_file("cv27_reference_optim", optimizer_path)
+
+    model = recipe.single()
+    strict(model, load_state(warm_path)["model"])
+    model.cuda()
+    optimizer = upstream.ScaledAdam(model.parameters(), lr=policy["optimizer"]["base_lr"],
+                                    clipping_scale=policy["optimizer"]["clipping_scale"],
+                                    parameters_names=[[name for name, _ in model.named_parameters()]])
+    scheduler = upstream.Eden(optimizer, **policy["eden"])
+    frontend = Frontend(args.clips)
+    torch.cuda.reset_peak_memory_stats()
+    features = cache_features(frontend, examples)
+    cut_set = CutSet.from_cuts(MonoCut(id=number, start=0.0, duration=row["duration_seconds"], channel=0)
+                               for number, row in examples.items())
+    sampler = SimpleCutSampler(cut_set, max_duration=policy["max_batch_seconds"], shuffle=True,
+                               drop_last=False, seed=CFG["seed"])
+    visits = Counter({number: 0 for number in examples})
+    batch_sizes = Counter()
+    max_batch_duration = 0.0
+    schedule_hash = hashlib.sha256()
+    history = []
+    interval_losses = Counter()
+    interval_clips = 0
+    first_update = None
+
+    identity = dict(project_sha=head(ROOT), icefall_sha=CFG["icefall_revision"],
+                    runner_sha256=sha(Path(__file__)), policy_sha256=sha(args.policy),
+                    warm_start_sha256=policy["warm_start_sha256"],
+                    frozen_sha256=policy["frozen_sha256"], train_sha256=frozen["manifests"]["train"],
+                    listening_receipt_sha256=policy["listening_receipt_sha256"],
+                    tokenizer_sha256=FA_PIN["sha256"])
+    write(args.out / "run.json", dict(identity=identity, environment=environment, command=sys.argv,
+          seed=CFG["seed"], feature_options=frontend.options, policy=policy))
+
+    def measure(step, epoch):
+        python_rng = random.getstate()
+        try:
+            with torch.random.fork_rng(devices=[0]):
+                counts = decode_train(model, recipe, features, examples, sp, step, args.out)
+        finally:
+            random.setstate(python_rng)
+        entry = dict(step=step, epoch_index=epoch, learning_rate=optimizer.param_groups[0]["lr"],
+                     train_clips_seen=sum(visits.values()), **counts,
+                     train_loss_per_clip={name: value / interval_clips for name, value in interval_losses.items()}
+                     if interval_clips else None)
+        history.append(entry)
+        write(args.out / f"metrics-{step:06}.json", entry)
+        print(f"Step {step:>4}/{policy['max_steps']} | exact {counts['exact_matches']}/8"
+              f" | empty {counts['empty_texts']}/8 | WER {counts['wer']:.2%} | CER {counts['cer']:.2%}"
+              f" | LR {entry['learning_rate']:.3g}", flush=True)
+
+    step = epoch = completed_epochs = 0
+    reason = None
+    checkpoints = set(policy["report_steps"])
+    scheduler.step_epoch(0)
+    measure(step, epoch)
+    while reason is None:
+        sampler.set_epoch(epoch)
+        scheduler.step_epoch(epoch)
+        fix_random_seed(CFG["seed"] + epoch)
+        seen_this_epoch = []
+        for cuts in sampler:
+            if time.monotonic() >= deadline:
+                reason = "time_budget"
+                break
+            numbers = [cut.id for cut in cuts]
+            duration = sum(examples[number]["duration_seconds"] for number in numbers)
+            if not numbers or duration > policy["max_batch_seconds"] + 1e-6:
+                raise ValueError("Sampler exceeded the duration budget")
+            step += 1
+            seen_this_epoch.extend(numbers)
+            visits.update(numbers)
+            batch_sizes[len(numbers)] += 1
+            max_batch_duration = max(max_batch_duration, duration)
+            schedule_hash.update((",".join(numbers) + "\n").encode())
+            batch = [features[number] for number in numbers]
+            x = pad_sequence(batch, batch_first=True, padding_value=math.log(1e-10))
+            lengths = torch.tensor([f.shape[0] for f in batch], device=x.device)
+            labels = k2.RaggedTensor([examples[number]["labels"] for number in numbers]).to(x.device)
+            model.train()
+            combined, loss_sums = recipe_loss(model, x, lengths, labels, step, policy["loss_warmup_steps"])
+            combined.backward()
+            norms = [p.grad.detach().norm() for p in model.parameters() if p.grad is not None]
+            norm = torch.stack(norms).norm().item() if norms else 0.0
+            if not math.isfinite(norm) or norm <= 0:
+                raise FloatingPointError(f"Nonfinite or zero gradient at step {step}")
+            if step == 1:
+                name, parameter = next((name, p) for name, p in model.named_parameters()
+                                       if p.grad is not None and torch.count_nonzero(p.grad).item())
+                before = parameter.detach().clone()
+            # The pinned train loop updates the Zipformer batch count after backward.
+            for module in model.modules():
+                if hasattr(module, "batch_count"):
+                    module.batch_count = step
+            scheduler.step_batch(step)
+            optimizer.step()
+            optimizer.zero_grad()
+            if step == 1:
+                change = (parameter.detach() - before).abs().max().item()
+                if not math.isfinite(change) or change <= 0:
+                    raise FloatingPointError("ScaledAdam did not produce the required parameter update")
+                if {value["step"] for value in optimizer.state.values()} != {1}:
+                    raise ValueError("ScaledAdam did not record its first update")
+                first_update = dict(parameter=name, max_absolute_change=change, gradient_norm=norm,
+                                    loss_sums=loss_sums, learning_rate=optimizer.param_groups[0]["lr"])
+
+            interval_losses.update(loss_sums)
+            interval_clips += len(numbers)
+            if step in checkpoints:
+                measure(step, epoch)
+                interval_losses.clear()
+                interval_clips = 0
+                if history[-1]["exact_matches"] == len(examples):
+                    reason = "all_eight_exact"
+            elif step % 50 == 0:
+                elapsed = time.monotonic() - started
+                print(f"Training {step}/{policy['max_steps']} | elapsed {elapsed / 60:.1f} min", flush=True)
+            if reason or step >= policy["max_steps"]:
+                reason = reason or "step_budget"
+                break
+        if Counter(seen_this_epoch) == Counter(examples.keys()):
+            completed_epochs += 1
+        elif reason is None:
+            raise ValueError("The sampler did not visit each reviewed clip once this epoch")
+        if reason is None:
+            epoch += 1
+
+    if history[-1]["step"] != step:
+        measure(step, epoch)
+    if step and history[-1]["exact_matches"] == len(examples):
+        reason = "all_eight_exact"
+    if first_update is None:
+        raise RuntimeError("The time budget expired before the first optimizer update")
+    if {value["step"] for value in optimizer.state.values()} != {step}:
+        raise ValueError("ScaledAdam and the training loop disagree on the update count")
+    torch.cuda.synchronize()
+    if shutil.disk_usage(args.out).free < FIT["min_free_bytes"]:
+        raise OSError("Working disk is below the checkpoint reserve")
+    checkpoint = args.out / f"PRIVATE-step-{step:06}.pt"
+    model_state = {key: value.detach().cpu() for key, value in model.state_dict().items()}
+    state = dict(step=step, epoch_index=epoch, identity=identity, model=model_state,
+                 optimizer=optimizer.state_dict(), scheduler=scheduler.state_dict(), sampler=sampler.state_dict(),
+                 python_rng=random.getstate(), torch_rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state())
+    atomic(checkpoint, lambda stream: torch.save(state, stream))
+    reloaded = load_state(checkpoint)
+    strict(recipe.single(), reloaded["model"])
+    if any(not torch.equal(value, reloaded["model"][key]) for key, value in model_state.items()):
+        raise ValueError("Reloaded parameters differ from the saved model")
+
+    best = min(history[1:], key=lambda row: (-row["exact_matches"], row["wer"], row["cer"], row["step"]))
+    report = args.out / "icefall-eight-clip.json"
+    write(report, dict(scope="cv27_eight_reviewed_train_clips", identity=identity, environment=environment,
+          policy=policy, seed=CFG["seed"], sampler="lhotse.SimpleCutSampler", data_augmentation=False,
+          scorer=dict(decoder="Icefall greedy", max_symbols_per_frame=FIT["decode_max_symbols_per_frame"],
+                      normalization="Phase 1 Persian normalization"),
+          trained_clips=len(examples), steps=step, stop_reason=reason, control_passed=reason == "all_eight_exact",
+          completed_train_passes=completed_epochs, visits_min=min(visits.values()), visits_max=max(visits.values()),
+          batch_size_histogram=dict(batch_sizes), max_measured_batch_seconds=max_batch_duration,
+          batch_order_sha256=schedule_hash.hexdigest(), first_update=first_update,
+          best_measured_train_result=best, history=history,
+          checkpoint=dict(step=step, sha256=sha(checkpoint), strict_model_reload=True),
+          peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(), elapsed_seconds=time.monotonic() - started))
+    print(f"Share only the aggregate report: {report}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

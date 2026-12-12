@@ -1,0 +1,16 @@
+{
+  "training_project_sha": "62ea30a99e621c26b2f73b275207b2b8705ceead",
+  "warm_start_project_sha": "98499e3fd28ba0a0635a1e316059db998e5eff7b",
+  "warm_start_sha256": "91e9a5b556d246e75c439e3ec050ef7a0b38aa87779b2ddefdce1049749c8979",
+  "frozen_sha256": "7b9e7252191406a9da794a0de3097377de1fdc6b46578ea2e0e0416fb744dcc6",
+  "listening_receipt_sha256": "160b11db5ee5fb23df933deec0fc854c9beaa7ab7334c540fa9d69d9ec61a32a",
+  "upstream_optimizer_sha256": "b5aa38b01ffb83eaf850d42b709d611a21c7f0c832cf0a9c7eef874d76ee06f5",
+  "upstream_datamodule_sha256": "a7dd8e1fc26413d2f0097931fa3ccc77e514068d2761ce2b5140d65bf8c1c036",
+  "max_steps": 2000,
+  "max_seconds": 1800,
+  "max_batch_seconds": 16,
+  "report_steps": [0, 1, 25, 100, 250, 500, 750, 1000, 1250, 1500, 1750, 2000],
+  "optimizer": {"base_lr": 0.05, "clipping_scale": 2.0},
+  "eden": {"lr_batches": 5000, "lr_epochs": 3.5, "warmup_batches": 500},
+  "loss_warmup_steps": 2000
+}

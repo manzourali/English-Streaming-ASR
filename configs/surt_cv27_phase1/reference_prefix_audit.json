@@ -1,0 +1,6 @@
+{
+  "training_project_sha": "62ea30a99e621c26b2f73b275207b2b8705ceead",
+  "validation_sample_clips": 32,
+  "joiner_frame_chunk": 16,
+  "session_seconds": 600
+}
