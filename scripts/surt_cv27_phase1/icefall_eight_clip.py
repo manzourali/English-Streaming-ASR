@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from copy import deepcopy
 import hashlib
 import logging
 import math
@@ -126,11 +127,35 @@ def save_and_reload(recipe, path, state):
     return dict(step=state["step"], sha256=sha(path), strict_model_reload=True, file=path.name)
 
 
-def start_model(recipe, warm_state, *, reset_predictor):
+def match_predictor_scales(fresh, reference):
+    """Keep fresh directions and match the warm start's row or output-channel RMS."""
+    calibrated = {}
+    summary = {}
+    for key, tensor in fresh.items():
+        rows = tensor.flatten(start_dim=1).double()
+        original = reference[key].flatten(start_dim=1).double()
+        fresh_rms = rows.square().mean(dim=1, keepdim=True).sqrt()
+        ref_rms = original.square().mean(dim=1, keepdim=True).sqrt()
+        if not (fresh_rms > 0).all().item():
+            raise ValueError(f"Fresh predictor has an all-zero row in {key}")
+        aligned = (rows * (ref_rms / fresh_rms)).reshape_as(tensor).to(tensor.dtype)
+        measured = aligned.flatten(start_dim=1).double().square().mean(dim=1, keepdim=True).sqrt()
+        if not torch.allclose(measured, ref_rms, rtol=1e-5, atol=1e-12):
+            raise ValueError(f"Calibrated predictor RMS differs from its target in {key}")
+        calibrated[key] = aligned
+        summary[key] = dict(rows=rows.shape[0], reference_zero_rows=(ref_rms == 0).sum().item(),
+                            fresh_median_rms=fresh_rms.median().item(), target_median_rms=ref_rms.median().item(),
+                            calibrated_median_rms=measured.median().item())
+    return calibrated, summary
+
+
+def start_model(recipe, warm_state, *, arm):
+    reset_predictor = arm in {"B", "C"}
     random.seed(CFG["seed"])
     torch.manual_seed(CFG["seed"])
     model = recipe.single()
     strict(model, warm_state)
+    calibration = None
     if reset_predictor:
         # Build the same pinned Predictor with its constructor's fresh initialization.
         python_rng = random.getstate()
@@ -140,14 +165,20 @@ def start_model(recipe, warm_state, *, reset_predictor):
                 fresh = recipe.upstream.get_decoder_model(recipe.params)
         finally:
             random.setstate(python_rng)
-        strict(model.decoder, fresh.state_dict())
+        fresh_state = fresh.state_dict()
+        if arm == "C":
+            fresh_state, calibration = match_predictor_scales(fresh_state, model.decoder.state_dict())
+        strict(model.decoder, fresh_state)
 
     changed = [key for key, value in model.state_dict().items() if not torch.equal(value, warm_state[key])]
     predictor = [f"decoder.{key}" for key in model.decoder.state_dict()]
     if sorted(changed) != (sorted(predictor) if reset_predictor else []):
         raise ValueError(f"Unexpected changed tensors at initialization: {changed}")
-    return model.cuda(), dict(predictor_reset=reset_predictor, changed_tensors=changed,
-                              all_other_tensors_match_warm_start=True)
+    initialization = dict(predictor_reset=reset_predictor, changed_tensors=changed,
+                          all_other_tensors_match_warm_start=True)
+    if calibration is not None:
+        initialization["matched_predictor_rms"] = calibration
+    return model.cuda(), initialization
 
 
 def describe_update_failure(model, optimizer, *, step, stage, epoch, batch_size, duration,
@@ -191,11 +222,37 @@ def describe_update_failure(model, optimizer, *, step, stage, epoch, batch_size,
                 preceding_updates=preceding_updates)
 
 
-def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity, policy, *, arm=None):
+def replay_sampler(sampler, saved_step, saved_epoch):
+    """Reconstruct the recorded prefix using only durations and reviewed clip numbers."""
+    digest = hashlib.sha256()
+    visits = Counter()
+    step = 0
+    for epoch in range(saved_epoch + 1):
+        sampler.set_epoch(epoch)
+        seen = []
+        for cuts in sampler:
+            numbers = [cut.id for cut in cuts]
+            seen.extend(numbers)
+            visits.update(numbers)
+            digest.update((",".join(numbers) + "\n").encode())
+            step += 1
+            if step == saved_step:
+                # The approved step 2000 ended mid-pass. Check the first restored
+                # batch against the one this exact sampler would have emitted next.
+                if epoch != saved_epoch:
+                    raise ValueError("Sampler replay reached the checkpoint in a different pass")
+                next_numbers = [cut.id for cut in next(sampler, [])]
+                if not next_numbers:
+                    raise ValueError("Expected the pinned C checkpoint to be mid-pass")
+                return digest, visits, seen, next_numbers
+    raise ValueError("Sampler replay did not reach the pinned C checkpoint")
+
+
+def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity, policy, *, arm=None, resume=None):
     started = time.monotonic()
     deadline = started + policy["max_seconds"]
     prefix = f"{arm} " if arm else ""
-    model, initialization = start_model(recipe, warm_state, reset_predictor=arm == "B")
+    model, initialization = start_model(recipe, warm_state, arm=arm)
     optimizer = upstream.ScaledAdam(model.parameters(), lr=policy["optimizer"]["base_lr"],
                                     clipping_scale=policy["optimizer"]["clipping_scale"],
                                     parameters_names=[[name for name, _ in model.named_parameters()]])
@@ -216,6 +273,46 @@ def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity,
     best_entry = best_model_state = None
     arm_identity = dict(**identity, arm=arm, initialization=initialization)
     preceding_updates = []
+    start_step = start_epoch = completed_epochs = 0
+    first_batch = None
+    seen_prefix = []
+    resume_proof = None
+    if resume:
+        state, baseline, parent = resume
+        start_step, start_epoch = state["step"], state["epoch_index"]
+        if initialization != state["identity"]["initialization"]:
+            raise ValueError("Reconstructed C initialization differs from the original architecture setup")
+        strict(model, state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        group_lrs = [group["lr"] for group in optimizer.param_groups]
+        if ({value["step"] for value in optimizer.state.values()} != {start_step}
+                or (scheduler.batch, scheduler.epoch) != (start_step, start_epoch)
+                or group_lrs != [baseline["learning_rate"]] or scheduler.get_lr() != group_lrs):
+            raise ValueError("Restored ScaledAdam and Eden do not match the recorded step and rate")
+        schedule_hash, visits, seen_prefix, first_batch = replay_sampler(sampler, start_step, start_epoch)
+        if (schedule_hash.hexdigest() != baseline["batch_order_sha256"]
+                or sum(visits.values()) != baseline["train_clips_seen"]):
+            raise ValueError("Reconstructed train batch prefix differs from the original run")
+        sampler.load_state_dict(deepcopy(state["sampler"]))
+        if sampler.epoch != start_epoch:
+            raise ValueError("Restored sampler pass differs from the checkpoint")
+        for module in model.modules():
+            if hasattr(module, "batch_count"):
+                module.batch_count = start_step
+        # The old checkpoint includes Python and both Torch RNG states.
+        fix_random_seed(CFG["seed"] + start_epoch)
+        random.setstate(state["python_rng"])
+        torch.set_rng_state(state["torch_rng"])
+        torch.cuda.set_rng_state(state["cuda_rng"])
+        completed_epochs = start_epoch
+        resume_proof = dict(**parent, restored_step=start_step, restored_epoch_index=start_epoch,
+                            optimizer_entries=len(optimizer.state), eden_batch=scheduler.batch,
+                            eden_epoch=scheduler.epoch, learning_rate=group_lrs[0],
+                            python_and_torch_rng_restored=True, numpy_seed_reconstructed=True,
+                            batch_prefix_matched=True, first_resumed_batch_matched=False,
+                            zipformer_batch_count=start_step)
+        arm_identity["parent_checkpoint_sha256"] = parent["parent_checkpoint_sha256"]
 
     def measure(step, epoch):
         nonlocal best_entry, best_model_state
@@ -240,21 +337,37 @@ def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity,
               f" | empty {counts['empty_texts']}/8 | WER {counts['wer']:.2%} | CER {counts['cer']:.2%}"
               f" | LR {entry['learning_rate']:.3g}", flush=True)
 
-    step = epoch = completed_epochs = 0
+    step, epoch = start_step, start_epoch
     reason = None
     checkpoints = set(policy["report_steps"])
-    scheduler.step_epoch(0)
+    if not resume:
+        scheduler.step_epoch(0)
     measure(step, epoch)
+    if resume:
+        metric_keys = ("exact_matches", "empty_texts", "emitted_tokens", "word_errors", "reference_words",
+                       "character_errors", "reference_characters")
+        if any(history[-1][key] != baseline[key] for key in metric_keys):
+            raise ValueError("Greedy metrics after reloading C differ from the original step 2000")
+        resume_proof["greedy_baseline_matched"] = True
+        print(f"Restored ScaledAdam and Eden at step {step} | greedy baseline matches", flush=True)
     while reason is None:
-        sampler.set_epoch(epoch)
-        scheduler.step_epoch(epoch)
-        fix_random_seed(CFG["seed"] + epoch)
-        seen_this_epoch = []
+        if resume and epoch == start_epoch:
+            seen_this_epoch = seen_prefix.copy()
+        else:
+            sampler.set_epoch(epoch)
+            scheduler.step_epoch(epoch)
+            fix_random_seed(CFG["seed"] + epoch)
+            seen_this_epoch = []
         for cuts in sampler:
             if time.monotonic() >= deadline:
                 reason = "time_budget"
                 break
             numbers = [cut.id for cut in cuts]
+            if first_batch is not None:
+                if numbers != first_batch:
+                    raise ValueError("Restored sampler would repeat or skip the next C batch")
+                resume_proof["first_resumed_batch_matched"] = True
+                first_batch = None
             duration = sum(examples[number]["duration_seconds"] for number in numbers)
             if not numbers or duration > policy["max_batch_seconds"] + 1e-6:
                 raise ValueError("Sampler exceeded the duration budget")
@@ -289,8 +402,9 @@ def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity,
                 print(f"{prefix}Stopped before update {step} | {failure['kind']}", flush=True)
                 return dict(arm=arm, initialization=initialization, trained_clips=len(examples), steps=step - 1,
                             stop_reason="numeric_failure", control_passed=False, first_update=first_update,
-                            numeric_failure=failure, history=history, elapsed_seconds=time.monotonic() - started)
-            if step == 1:
+                            numeric_failure=failure, history=history, resume=resume_proof,
+                            elapsed_seconds=time.monotonic() - started)
+            if step == start_step + 1:
                 name, parameter = next((name, p) for name, p in model.named_parameters()
                                        if p.grad is not None and torch.count_nonzero(p.grad).item())
                 before = parameter.detach().clone()
@@ -304,13 +418,13 @@ def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity,
             preceding_updates.append(dict(step=step, gradient_norm=norm, loss_sums=loss_sums,
                                           learning_rate=optimizer.param_groups[0]["lr"]))
             preceding_updates = preceding_updates[-8:]
-            if step == 1:
+            if step == start_step + 1:
                 change = (parameter.detach() - before).abs().max().item()
                 if not math.isfinite(change) or change <= 0:
                     raise FloatingPointError("ScaledAdam did not produce the required parameter update")
-                if {value["step"] for value in optimizer.state.values()} != {1}:
-                    raise ValueError("ScaledAdam did not record its first update")
-                first_update = dict(parameter=name, max_absolute_change=change, gradient_norm=norm,
+                if {value["step"] for value in optimizer.state.values()} != {step}:
+                    raise ValueError("ScaledAdam did not record the first update of this run")
+                first_update = dict(step=step, parameter=name, max_absolute_change=change, gradient_norm=norm,
                                     loss_sums=loss_sums, learning_rate=optimizer.param_groups[0]["lr"])
 
             interval_losses.update(loss_sums)
@@ -362,7 +476,7 @@ def run_arm(out, recipe, upstream, warm_state, sp, examples, features, identity,
                 visits_max=max(visits.values()), batch_size_histogram=dict(batch_sizes),
                 max_measured_batch_seconds=max_batch_duration, batch_order_sha256=schedule_hash.hexdigest(),
                 first_update=first_update, best_measured_train_result=best_entry, history=history,
-                checkpoint=checkpoint_receipt, best_checkpoint=best_checkpoint,
+                checkpoint=checkpoint_receipt, best_checkpoint=best_checkpoint, resume=resume_proof,
                 peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(), elapsed_seconds=time.monotonic() - started)
 
 
@@ -408,15 +522,47 @@ def reuse_control_arm(previous, inputs):
     return arm, dict(attempt=previous.name, arm_report_sha256=sha(path), runner_sha256=prior_identity["runner_sha256"])
 
 
+def load_c_resume(previous, inputs):
+    report_path = previous / "predictor-scale-ac.json"
+    report = read(report_path)
+    if (report.get("status") != "complete"
+            or any(report["identity"][key] != value for key, value in inputs["identity"].items()
+                   if key != "runner_sha256")
+            or any(report[key] != inputs[key] for key in ("policy", "seed", "sampler", "scorer", "data_augmentation"))
+            or any(report["environment"][key] != inputs["environment"][key]
+                   for key in ("versions", "gpu", "precision"))):
+        raise ValueError("The completed C report differs from the pinned input or runtime contract")
+    control = report["arms"]["C"]
+    baseline = control["history"][-1]
+    evidence = control["checkpoint"]
+    name = "PRIVATE-step-002000.pt"
+    digest = "26593d04264e4ae1b3a508c709f5fef4381a124a7a08a7402943565bf444d7c4"
+    if (evidence["file"] != name or evidence["sha256"] != digest or not evidence["strict_model_reload"]
+            or evidence["step"] != 2000 or baseline["step"] != 2000 or control["steps"] != 2000
+            or baseline["epoch_index"] != 666 or "matched_predictor_rms" not in control["initialization"]):
+        raise ValueError("Expected the complete, scale-calibrated C checkpoint at step 2000")
+    state = load_state(verify(previous / "C" / name, digest))
+    expected_identity = dict(**report["identity"], arm="C", initialization=control["initialization"])
+    if (state["identity"] != expected_identity or state["step"] != 2000
+            or state["epoch_index"] != baseline["epoch_index"]):
+        raise ValueError("Serialized C state does not match the reviewed parent report")
+    parent = dict(parent_attempt=previous.name, parent_report_sha256=sha(report_path), parent_checkpoint_sha256=digest)
+    return state, baseline, parent
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("policy", "receipt", "epoch-one", "icefall", "clips", "out"):
         parser.add_argument(f"--{arg}", type=Path, required=True)
     parser.add_argument("--predictor-ab", action="store_true")
+    parser.add_argument("--calibrated-predictor", action="store_true")
     parser.add_argument("--reuse-a", type=Path)
+    parser.add_argument("--resume-c", type=Path)
     args = parser.parse_args()
-    if args.reuse_a is not None and not args.predictor_ab:
-        parser.error("--reuse-a requires --predictor-ab")
+    if (args.reuse_a is not None or args.calibrated_predictor) and not args.predictor_ab:
+        parser.error("--reuse-a and --calibrated-predictor require --predictor-ab")
+    if args.resume_c is not None and args.predictor_ab:
+        parser.error("--resume-c is a continuation of C")
     policy = read(args.policy)
     if head(ROOT) != policy["training_project_sha"]:
         raise ValueError("Unexpected Phase 1 project checkout")
@@ -444,14 +590,28 @@ def main():
                   scorer=dict(decoder="Icefall greedy", max_symbols_per_frame=FIT["decode_max_symbols_per_frame"],
                               normalization="Phase 1 Persian normalization"))
     write(args.out / "run.json", dict(**inputs, command=sys.argv, feature_options=frontend.options,
-                                     predictor_ab=args.predictor_ab))
-    if args.predictor_ab:
+                                     predictor_ab=args.predictor_ab, calibrated_predictor=args.calibrated_predictor))
+    if args.resume_c is not None:
+        resume = load_c_resume(args.resume_c, inputs)
+        continuation = dict(policy, max_steps=3000, report_steps=[2000, 2250, 2500, 2750, 3000])
+        result = run_arm(args.out, recipe, upstream, warm_state, sp, examples, features, identity,
+                         continuation, arm="C", resume=resume)
+        complete = result["steps"] == continuation["max_steps"]
+        report = args.out / "predictor-c-resume.json"
+        write(report, dict(scope="cv27_eight_reviewed_train_clips_resume_c", **inputs, **result,
+                           continuation=continuation, status="complete" if complete else "incomplete"))
+        if not complete:
+            print(f"Share only the aggregate report: {report}", flush=True)
+            raise SystemExit(2)
+    elif args.predictor_ab:
+        candidate = "C" if args.calibrated_predictor else "B"
+        names = ("A", candidate)
         arms = {}
         saved_a = None
         if args.reuse_a is not None:
             arms["A"], saved_a = reuse_control_arm(args.reuse_a, inputs)
             print(f"Reused A | {arms['A']['steps']} completed updates | attempt {args.reuse_a.name}", flush=True)
-        for arm in ("A", "B"):
+        for arm in names:
             if arm in arms:
                 continue
             out = args.out / arm
@@ -461,15 +621,20 @@ def main():
             arms[arm] = result
             if result["steps"] != policy["max_steps"]:
                 break
-        complete = set(arms) == {"A", "B"} and all(
+        complete = set(arms) == set(names) and all(
             result["steps"] == policy["max_steps"] for result in arms.values())
-        deltas = paired_results(arms["A"], arms["B"], policy["max_steps"]) if complete else None
-        report = args.out / "predictor-init-ab.json"
-        write(report, dict(scope="cv27_eight_reviewed_train_clips_predictor_initialization_ab", **inputs,
-                           status="complete" if complete else "incomplete", reused_a=saved_a, arms=arms,
-                           matched_batch_order=True if complete else None, deltas_b_minus_a=deltas,
-                           passing_arms=[arm for arm, result in arms.items() if result["control_passed"]]
-                           if complete else None))
+        deltas = paired_results(arms["A"], arms[candidate], policy["max_steps"]) if complete else None
+        result = dict(status="complete" if complete else "incomplete", reused_a=saved_a, arms=arms,
+                      matched_batch_order=True if complete else None,
+                      passing_arms=[arm for arm, row in arms.items() if row["control_passed"]] if complete else None)
+        if args.calibrated_predictor:
+            report = args.out / "predictor-scale-ac.json"
+            write(report, dict(scope="cv27_eight_reviewed_train_clips_predictor_rms_calibration", **inputs, **result,
+                               deltas_c_minus_a=deltas))
+        else:
+            report = args.out / "predictor-init-ab.json"
+            write(report, dict(scope="cv27_eight_reviewed_train_clips_predictor_initialization_ab", **inputs, **result,
+                               deltas_b_minus_a=deltas))
         if not complete:
             print(f"Share only the aggregate report: {report}", flush=True)
             raise SystemExit(2)
