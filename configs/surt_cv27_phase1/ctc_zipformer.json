@@ -1,0 +1,100 @@
+{
+  "model_repo": "desh2608/icefall-surt-libricss-dprnn-zipformer",
+  "model_revision": "5413ea7aac8d667d36127260ce5fa54253d74270",
+  "asset": "exp/zipformer_base.pt",
+  "bytes": 331620891,
+  "sha256": "4ed42fcc452e23d0ebbf0592de511dadac56283e5dd7eb247d9e662e0943b2d7",
+  "state_key": "model",
+  "expected_encoder_tensors": 455,
+  "reference": {
+    "attempt": "control.0fTova",
+    "report_sha256": "8d88e6b313a8e3b15e73610878e9e56a117198e8d1910f449f81d50293461cd2",
+    "initial_encoder_sha256": "91e9a5b556d246e75c439e3ec050ef7a0b38aa87779b2ddefdce1049749c8979",
+    "control_policy_sha256": "bb3b1bfbce970ce3f75d65cb58da68c27cc0e64166f7a27add3e09e8829bc2f7",
+    "train_subset_sha256": "400a74d1dae17ade5f8aae626ef1a42b106848d570fc499f8c0c2bc42286ea13",
+    "validation_sha256": "ee9502db05b39b60ee6817ebc4046421f4baaa54966f74ca83b170d35552fe11",
+    "selected_step": 4412,
+    "validation_by_step": {
+      "0": {
+        "word_errors": 4289,
+        "reference_words": 1577,
+        "character_errors": 19969,
+        "reference_characters": 6271,
+        "empty_normalized_texts": 0,
+        "distinct_normalized_outputs": 256,
+        "most_common_output_count": 1,
+        "multi_token_utterances": 256,
+        "emitted_tokens": 10976,
+        "exact_matches": 0,
+        "greedy_character_error_advantage": 80,
+        "ctc_reference_pairs": {
+          "pairs": 128,
+          "correct_lower": 70,
+          "swapped_lower": 58,
+          "tied": 0,
+          "mean_swapped_minus_correct_per_pair": 0.13858675956726074
+        }
+      },
+      "1475": {
+        "word_errors": 1687,
+        "reference_words": 1577,
+        "character_errors": 5508,
+        "reference_characters": 6271,
+        "empty_normalized_texts": 0,
+        "distinct_normalized_outputs": 56,
+        "most_common_output_count": 85,
+        "multi_token_utterances": 256,
+        "emitted_tokens": 1248,
+        "exact_matches": 0,
+        "greedy_character_error_advantage": -3,
+        "ctc_reference_pairs": {
+          "pairs": 128,
+          "correct_lower": 52,
+          "swapped_lower": 76,
+          "tied": 0,
+          "mean_swapped_minus_correct_per_pair": -0.18982863426208496
+        }
+      },
+      "2943": {
+        "word_errors": 1562,
+        "reference_words": 1577,
+        "character_errors": 5954,
+        "reference_characters": 6271,
+        "empty_normalized_texts": 46,
+        "distinct_normalized_outputs": 4,
+        "most_common_output_count": 207,
+        "multi_token_utterances": 2,
+        "emitted_tokens": 212,
+        "exact_matches": 0,
+        "greedy_character_error_advantage": -9,
+        "ctc_reference_pairs": {
+          "pairs": 128,
+          "correct_lower": 73,
+          "swapped_lower": 55,
+          "tied": 0,
+          "mean_swapped_minus_correct_per_pair": 1.2164832800626755
+        }
+      },
+      "4412": {
+        "word_errors": 1544,
+        "reference_words": 1577,
+        "character_errors": 5374,
+        "reference_characters": 6271,
+        "empty_normalized_texts": 0,
+        "distinct_normalized_outputs": 42,
+        "most_common_output_count": 89,
+        "multi_token_utterances": 211,
+        "emitted_tokens": 774,
+        "exact_matches": 0,
+        "greedy_character_error_advantage": 93,
+        "ctc_reference_pairs": {
+          "pairs": 128,
+          "correct_lower": 120,
+          "swapped_lower": 8,
+          "tied": 0,
+          "mean_swapped_minus_correct_per_pair": 9.671989038586617
+        }
+      }
+    }
+  }
+}

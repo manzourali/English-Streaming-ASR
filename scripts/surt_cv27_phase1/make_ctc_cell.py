@@ -1,4 +1,5 @@
 """Render a copy/paste Kaggle cell without importing any training code."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -11,12 +12,12 @@ HEADER = r'''%%bash
 set -euo pipefail
 umask 077
 PILOT_INPUT=""  # Optional absolute path to pilot-lr005.WlQKIj/PRIVATE-recovery.tar.gz.
-START_INPUT=""  # Optional warm-start.pt, epoch-one PRIVATE-recovery.tar.gz or pinned English Base.
+__ENCODER_SETTING__
 RESUME_DIR=""   # Optional unpacked, interrupted CTC output folder. Leave empty on first run.
 ENV_FILE=/tmp/surt-cv27-phase1-notebook.env
 PROBE_ROOT=/kaggle/working/surt-cv27-phase1/ctc-controls
 mkdir -p "$PROBE_ROOT"
-OUT="$(mktemp -d "$PROBE_ROOT/control.XXXXXX")"
+OUT="$(mktemp -d "$PROBE_ROOT/__ATTEMPT__.XXXXXX")"
 CELL_LOG="$OUT/ctc-control.log"
 trap 'rc=$?; printf "CTC control exit %s | %s\n" "$rc" "$CELL_LOG"; exit "$rc"' EXIT
 {
@@ -47,7 +48,9 @@ trap 'rc=$?; printf "CTC control exit %s | %s\n" "$rc" "$CELL_LOG"; exit "$rc"' 
         printf 'Set PILOT_INPUT to the mounted pilot-lr005.WlQKIj/PRIVATE-recovery.tar.gz.\n' >&2
         exit 1
     fi
-    args=()
+'''
+
+BASE_START = r'''    args=()
     if [[ -n "$RESUME_DIR" ]]; then
         args+=(--resume-dir "$RESUME_DIR")
     else
@@ -70,7 +73,25 @@ trap 'rc=$?; printf "CTC control exit %s | %s\n" "$rc" "$CELL_LOG"; exit "$rc"' 
         printf 'Encoder source (will verify SHA-256): %s\n' "$START_INPUT"
         args+=(--start "$START_INPUT")
     fi
-    printf 'Pilot input: %s\nOutput: %s\n' "$PILOT_INPUT" "$OUT"
+'''
+
+ZIPFORMER_START = r'''    args=(--zipformer-policy "$OUT/ctc_zipformer.json")
+    if [[ -n "$RESUME_DIR" ]]; then
+        args+=(--resume-dir "$RESUME_DIR")
+    else
+        if [[ -z "$ZIPFORMER_INPUT" && ! -f "$PHASE_HOME/cache/zipformer_base.pt" ]]; then
+            mapfile -d '' -t candidates < <(find /kaggle/input -type f -name zipformer_base.pt -print0)
+            if (( ${#candidates[@]} == 1 )); then ZIPFORMER_INPUT="${candidates[0]}"; fi
+            if (( ${#candidates[@]} > 1 )); then
+                echo 'Multiple mounted zipformer_base.pt files. Set ZIPFORMER_INPUT to the official file.' >&2
+                exit 1
+            fi
+        fi
+        if [[ -n "$ZIPFORMER_INPUT" ]]; then args+=(--start "$ZIPFORMER_INPUT"); fi
+    fi
+'''
+
+ACTIVATE = r'''    printf 'Pilot input: %s\nOutput: %s\n' "$PILOT_INPUT" "$OUT"
     source "$PROJECT/scripts/surt_cv27_phase1/kaggle.sh"
     export PYTHONPATH="$PROJECT/scripts/surt_cv27_phase1:$PYTHONPATH"
     cd "$PROJECT"
@@ -83,10 +104,18 @@ FOOTER = r'''    python -u "$OUT/ctc_control.py" --policy "$OUT/ctc_control.json
 '''
 
 
-def render():
+def render(zipformer=False):
     policy = json.loads(POLICY.read_text())
-    yield HEADER.replace("__PROJECT_SHA__", policy["training_project_sha"])
-    for path in (POLICY, HERE / "pilot_output_audit.py", HERE / "ctc_control.py"):
+    setting = ('ZIPFORMER_INPUT=""  # Optional official zipformer_base.pt. Otherwise reuse cache or fetch on Kaggle.'
+               if zipformer else 'START_INPUT=""  # Optional warm-start.pt, epoch-one PRIVATE-recovery.tar.gz or pinned English Base.')
+    yield (HEADER.replace("__PROJECT_SHA__", policy["training_project_sha"])
+           .replace("__ENCODER_SETTING__", setting).replace("__ATTEMPT__", "zipformer" if zipformer else "control"))
+    yield ZIPFORMER_START if zipformer else BASE_START
+    yield ACTIVATE
+    sources = [POLICY, HERE / "pilot_output_audit.py", HERE / "ctc_control.py"]
+    if zipformer:
+        sources.extend((POLICY.with_name("ctc_zipformer.json"), HERE / "ctc_zipformer.py"))
+    for path in sources:
         body = path.read_bytes()
         digest = hashlib.sha256(body).hexdigest()
         if path.name == "pilot_output_audit.py" and digest != policy["helper_sha256"]:
@@ -99,4 +128,6 @@ def render():
 
 
 if __name__ == "__main__":
-    print("".join(render()), end="")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--zipformer", action="store_true", help="Use the pinned single-speaker encoder")
+    print("".join(render(parser.parse_args().zipformer)), end="")

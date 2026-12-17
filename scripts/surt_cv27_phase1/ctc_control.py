@@ -374,8 +374,9 @@ def checkpoint_path(folder, entry):
 
 
 def prior_report(folder):
-    if (folder / REPORT).is_file():
-        return read(folder / REPORT)
+    for name in (REPORT, "ctc-zipformer.json"):
+        if (folder / name).is_file():
+            return read(folder / name)
     receipts = sorted(folder.glob("progress-[0-9][0-9].json"))
     if not receipts:
         raise ValueError("No completed CTC pass found in RESUME_DIR")
@@ -414,11 +415,20 @@ def rank(entry):
 def finish(args, model, recipe, report, parent, frozen):
     out = args.out
     trained = report["history"][1:]
-    files = {REPORT: out / REPORT, "run.json": out / "run.json", "source/ctc_control.py": Path(__file__),
+    report_name = REPORT
+    files = {"run.json": out / "run.json", "source/ctc_control.py": Path(__file__),
              "source/ctc_control.json": args.policy, "source/pilot_output_audit.py": Path(pilot.__file__),
              pilot.TRAIN_MANIFEST: parent / pilot.TRAIN_MANIFEST, "freeze/frozen.json": frozen / "frozen.json",
              "freeze/validation.jsonl": frozen / "validation.jsonl", "tokenizer/bpe.model": FA / "bpe.model",
              "tokenizer/tokens.txt": FA / "tokens.txt"}
+    if args.zipformer_policy:
+        import ctc_zipformer
+        report_name = ctc_zipformer.REPORT
+        files["source/ctc_zipformer.py"] = Path(ctc_zipformer.__file__)
+        files["source/ctc_zipformer.json"] = args.zipformer_policy
+        if (out / "zipformer-import.json").is_file():
+            files["zipformer-import.json"] = out / "zipformer-import.json"
+    files[report_name] = out / report_name
     if trained:
         best = min(trained, key=rank)
         validation = best["validation"]
@@ -430,6 +440,8 @@ def finish(args, model, recipe, report, parent, frozen):
             report["validation_comparisons"][label] = {
                 k + "_reduction": baseline[k] - validation[k] for k in ("word_errors", "character_errors")
             }
+        if args.zipformer_policy:
+            ctc_zipformer.add_comparison(report, best)
         for entry in (best, trained[-1]):
             name = entry["checkpoint"]["file"]
             folder = out if (out / name).is_file() else args.resume_dir
@@ -449,8 +461,8 @@ def finish(args, model, recipe, report, parent, frozen):
         report.update(selected_step=best["step"], durable_step=trained[-1]["step"],
                       encoder_export=dict(file=path.name, sha256=sha(path), strict_single_encoder_reload=True,
                                           tensors=len(encoder), scope=export["scope"]))
-    write(out / REPORT, report)
-    print(f"Share only the aggregate report: {out / REPORT}", flush=True)
+    write(out / report_name, report)
+    print(f"Share only the aggregate report: {out / report_name}", flush=True)
     if trained:
         def save(stream):
             with tarfile.open(fileobj=stream, mode="w:gz", compresslevel=1) as archive:
@@ -458,7 +470,7 @@ def finish(args, model, recipe, report, parent, frozen):
                     archive.add(path, arcname=name, recursive=False)
         recovery = out / "PRIVATE-ctc-recovery.tar.gz"
         atomic(recovery, save)
-        write(out / "bundle-index.json", dict(report_sha256=sha(out / REPORT), recovery_sha256=sha(recovery)))
+        write(out / "bundle-index.json", dict(report_sha256=sha(out / report_name), recovery_sha256=sha(recovery)))
         print(f"Private recovery: {recovery}", flush=True)
 
 
@@ -467,6 +479,7 @@ def main():
     for name in ("policy", "pilot", "frozen", "icefall", "clips", "archive", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--start", type=Path)
+    parser.add_argument("--zipformer-policy", type=Path)
     parser.add_argument("--resume-dir", type=Path)
     parser.add_argument("--authorized", action="store_true")
     args = parser.parse_args()
@@ -485,7 +498,15 @@ def main():
     pins = previous["identity"]
     upstream = import_file("ctc_scaled_adam", verify(args.icefall / STREAM / "optim.py",
                                                      policy["upstream_optimizer_sha256"]))
-    if not args.resume_dir:
+    if args.zipformer_policy:
+        import ctc_zipformer
+        spec = ctc_zipformer.policy_for(args, pins)
+        source, digest = ctc_zipformer.SOURCE, spec["sha256"]
+        if args.resume_dir:
+            import_receipt = prior_report(args.resume_dir)["encoder_import"]
+        else:
+            initial, import_receipt = ctc_zipformer.load_encoder(args, recipe, spec)
+    elif not args.resume_dir:
         if not args.start:
             raise ValueError("Mount the first epoch warm-start.pt or provide START_INPUT")
         initial, source, digest = initial_encoder(args.start, pins["warm_start_sha256"], args.out)
@@ -504,6 +525,9 @@ def main():
                     pilot_report_sha256=policy["pilot_report_sha256"], pilot_checkpoint_sha256=pilot.CHECKPOINT_SHA256,
                     frozen_sha256=pins["frozen_sha256"], train_subset_sha256=pins["train_subset_sha256"],
                     validation_sha256=pins["validation_sha256"], seen_sample_sha256=policy["seen_sample_sha256"])
+    if args.zipformer_policy:
+        identity.update(zipformer_policy_sha256=sha(args.zipformer_policy),
+                        zipformer_loader_sha256=sha(Path(ctc_zipformer.__file__)))
     write(args.out / "run.json", dict(identity=identity, environment=env, command=sys.argv,
                                      feature_options=frontend.options, clip_root=str(clips)))
     report = dict(scope="cv27_ctc_acoustic_control", attempt=args.out.name, identity=identity, policy=policy,
@@ -512,6 +536,9 @@ def main():
                   scorer="CTC greedy, Persian normalization, word tokens and non-whitespace characters",
                   pairing="Adjacent recordings by duration within split. Positive delta favors real pairing.",
                   clips_restored=restored, history=[], optimizer_steps=0, status="running")
+    if args.zipformer_policy:
+        report.update(scope="cv27_ctc_librispeech_encoder_comparison", zipformer_policy=spec,
+                      encoder_import=import_receipt, rnnt_trace=None)
     fix_random_seed(policy["seed"])
     model = AcousticControl(recipe)
     if not args.resume_dir:
@@ -552,12 +579,13 @@ def main():
             resume(args.resume_dir, report, model, optimizer, scheduler)
             print(f"Resumed CTC from step {report['optimizer_steps']}", flush=True)
         else:
-            print("Tracing the saved RNN-T on validation before training the independent CTC model", flush=True)
-            trace = inspect_rnnt(recipe, parent, previous, frontend, validation, deadline)
-            write(args.out / "rnnt-trace.json", trace)
-            report["rnnt_trace"] = trace
-            print(f"RNN-T | {trace['distinct_token_sequences']} distinct outputs"
-                  f" | emission positions {trace['single_token_positions']} | {trace['decisions']}", flush=True)
+            if not args.zipformer_policy:
+                print("Tracing the saved RNN-T on validation before training the independent CTC model", flush=True)
+                trace = inspect_rnnt(recipe, parent, previous, frontend, validation, deadline)
+                write(args.out / "rnnt-trace.json", trace)
+                report["rnnt_trace"] = trace
+                print(f"RNN-T | {trace['distinct_token_sequences']} distinct outputs"
+                      f" | emission positions {trace['single_token_positions']} | {trace['decisions']}", flush=True)
             scheduler.step_epoch(0)
             evaluate(0)
         for epoch in range(len(report["history"]) - 1, policy["passes"]):
