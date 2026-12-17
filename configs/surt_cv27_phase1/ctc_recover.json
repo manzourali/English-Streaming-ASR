@@ -1,0 +1,10 @@
+{
+  "attempt": "full-train.PEFlWe",
+  "report_sha256": "7614d8357b16f912dc76f03c96d9383d3e0247a0ba03a8478464b11d354c05a8",
+  "checkpoint_sha256": "c623f77a2786ae1ea42e6aa4a6bfdcea42f999462a4722c8de9d75541e546711",
+  "durable_step": 14433,
+  "durable_train_clips": 15259,
+  "completed_intervals": 2,
+  "target_step": 20027,
+  "previous_runner_sha256": "e296ae4f94d566e01bff3a91488866e307fd57bdc4112ba0baceae5476039e3f"
+}

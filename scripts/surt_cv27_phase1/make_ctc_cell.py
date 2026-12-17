@@ -100,6 +100,26 @@ FULL_TRAIN = r'''    if [[ -z "$TRAIN_INPUT" ]]; then
     args+=(--train-input "$TRAIN_INPUT")
 '''
 
+RECOVER = r'''    saved=__SAVED_ATTEMPT__/PRIVATE-ctc-recovery.tar.gz
+    if [[ -z "$RECOVERY_INPUT" ]]; then RECOVERY_INPUT="${CTC_RECOVERY_INPUT:-}"; fi
+    if [[ -z "$RECOVERY_INPUT" ]]; then
+        mapfile -d '' -t matches < <(find /kaggle/input -type f -path "*/$saved" -print0)
+        if (( ${#matches[@]} == 1 )); then RECOVERY_INPUT="${matches[0]}"; fi
+        if (( ${#matches[@]} == 0 )); then
+            mapfile -d '' -t loose < <(find /kaggle/input -type f -name PRIVATE-ctc-recovery.tar.gz -print0)
+            if (( ${#loose[@]} == 1 )); then RECOVERY_INPUT="${loose[0]}"; fi
+        fi
+    fi
+    if [[ -z "$RECOVERY_INPUT" && -f "$PROBE_ROOT/$saved" ]]; then RECOVERY_INPUT="$PROBE_ROOT/$saved"; fi
+    if [[ -z "$RECOVERY_INPUT" || ! -e "$RECOVERY_INPUT" ]]; then
+        echo "Attach the private output containing $saved and set RECOVERY_INPUT if needed." >&2
+        exit 1
+    fi
+    PILOT_INPUT="$RECOVERY_INPUT"
+    args=(--continue-policy "$OUT/ctc_full_train.json" --recovery-policy "$OUT/ctc_recover.json")
+    if [[ -n "$RESUME_DIR" ]]; then args+=(--resume-dir "$RESUME_DIR"); fi
+'''
+
 BASE_START = r'''    args=()
     if [[ -n "$RESUME_DIR" ]]; then
         args+=(--resume-dir "$RESUME_DIR")
@@ -154,7 +174,8 @@ FOOTER = r'''    python -u "$OUT/ctc_control.py" --policy "$OUT/ctc_control.json
 '''
 
 
-def render(zipformer=False, continuation=False, full_train=False):
+def render(zipformer=False, continuation=False, full_train=False, recover=False):
+    full_train = full_train or recover
     policy = json.loads(POLICY.read_text())
     source = 'PILOT_INPUT=""  # Optional absolute path to pilot-lr005.WlQKIj/PRIVATE-recovery.tar.gz.'
     attempt = "zipformer" if zipformer else "control"
@@ -170,10 +191,18 @@ def render(zipformer=False, continuation=False, full_train=False):
         source = f'CONTROL_INPUT=""  # Optional path to {spec["attempt"]}/PRIVATE-ctc-recovery.tar.gz.'
         setting = 'TRAIN_INPUT=""  # Optional path to the original freeze/train.jsonl or epoch-one PRIVATE-recovery.tar.gz.'
         attempt = "full-train"
+    if recover:
+        recovery_policy = POLICY.with_name("ctc_recover.json")
+        previous = json.loads(recovery_policy.read_text())
+        source = f'RECOVERY_INPUT=""  # Optional path to {previous["attempt"]}/PRIVATE-ctc-recovery.tar.gz.'
+        setting = "# Resume the incomplete full CTC pass. No earlier experiment directory is required."
+        attempt = "resume-full"
     yield (HEADER.replace("__PROJECT_SHA__", policy["training_project_sha"])
            .replace("__SOURCE_SETTING__", source).replace("__ENCODER_SETTING__", setting)
            .replace("__ATTEMPT__", attempt))
-    if full_train:
+    if recover:
+        yield RECOVER.replace("__SAVED_ATTEMPT__", previous["attempt"])
+    elif full_train:
         yield (CONTINUE.replace("control.0fTova", spec["attempt"]).replace("ctc_continue.json", spec_path.name)
                .replace("original SURT CTC output", "sixth pass CTC output"))
         yield FULL_TRAIN.replace("__TRAIN_SHA256__", spec["full_train_sha256"])
@@ -190,6 +219,8 @@ def render(zipformer=False, continuation=False, full_train=False):
         sources.extend((POLICY.with_name("ctc_continue.json"), HERE / "ctc_continue.py"))
     if full_train:
         sources.extend((spec_path, HERE / "ctc_continue.py", HERE / "ctc_full_train.py"))
+    if recover:
+        sources.extend((recovery_policy, HERE / "ctc_recover.py"))
     for path in sources:
         body = path.read_bytes()
         digest = hashlib.sha256(body).hexdigest()
@@ -211,5 +242,6 @@ if __name__ == "__main__":
     mode.add_argument("--zipformer", action="store_true", help="Use the pinned single-speaker encoder")
     mode.add_argument("--continue-ctc", action="store_true", help="Extend the reviewed CTC baseline")
     mode.add_argument("--full-train", action="store_true", help="One full CV27 pass from the reviewed sixth pass")
+    mode.add_argument("--recover-full", action="store_true", help="Recover the halted full CTC pass from a single bundle")
     args = parser.parse_args()
-    print("".join(render(args.zipformer, args.continue_ctc, args.full_train)), end="")
+    print("".join(render(args.zipformer, args.continue_ctc, args.full_train, args.recover_full)), end="")

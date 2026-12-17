@@ -163,7 +163,7 @@ def resume_history(folder, out, report):
                   durable_step=history[-1]["step"], full_train_clips=history[-1]["full_train_clips"])
 
 
-def finish(args, model, recipe, report, parent, previous):
+def finish(args, model, recipe, report, parent, previous, interrupted=None):
     out = args.out
     history = report["history"]
     best, last = min(history, key=ctc.rank), history[-1]
@@ -182,10 +182,17 @@ def finish(args, model, recipe, report, parent, previous):
             files["source/" + path.name] = path
         for name in ("frozen.json", "train.jsonl", "validation.jsonl"):
             files["freeze/" + name] = parent / "freeze" / name
+        if interrupted is not None:
+            import ctc_recover
+            files["parent/ctc-full-train.json"] = parent / REPORT
+            files["source/ctc_recover.json"] = args.recovery_policy
+            files["source/ctc_recover.py"] = Path(ctc_recover.__file__)
         for entry in (best, last):
             path = ctc.checkpoint_path(out if entry["interval"] else parent, entry)
             files[path.name] = path
         selected_identity = report["identity"] if best["interval"] else previous["identity"]
+        if interrupted is not None and best["step"] == interrupted["durable_step"]:
+            selected_identity = interrupted["identity"]
         export = ctc.export_encoder(out, model, recipe, best, files[best["checkpoint"]["file"]],
                                     selected_identity, report["identity"])
         files[export["file"]] = out / export["file"]
@@ -209,8 +216,11 @@ def finish(args, model, recipe, report, parent, previous):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("policy", "pilot", "continue-policy", "train-input", "icefall", "clips", "archive", "out"):
+    for name in ("policy", "pilot", "continue-policy", "icefall", "clips", "archive", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--train-input", type=Path)
+    inputs.add_argument("--recovery-policy", type=Path)
     parser.add_argument("--resume-dir", type=Path)
     parser.add_argument("--authorized", action="store_true")
     args = parser.parse_args()
@@ -226,20 +236,19 @@ def main():
     recipe = Recipe(args.icefall)
     sp, _ = persian_tokenizer()
     prior_policy = dict(base, passes=spec["completed_passes"])
-    spec, parent, previous = continuation.restore_inputs(args, prior_policy, env, report_name=continuation.REPORT)
+    interrupted = None
+    if args.recovery_policy:
+        import ctc_recover
+        parent, previous, interrupted = ctc_recover.restore(args, base, spec, env)
+    else:
+        spec, parent, previous = continuation.restore_inputs(args, prior_policy, env, report_name=continuation.REPORT)
     frozen = parent / "freeze"
     receipt, subset, seen, validation = ctc.load_splits(parent, frozen, previous["identity"], base, sp)
     policy = dict(prior_policy, passes=spec["completed_passes"] + 1, train_clips=spec["train_clips"],
                   session_seconds=spec["session_seconds"])
-    train = obtain_train(args.train_input, frozen, spec)
+    train = load_frozen(frozen, "train") if interrupted else obtain_train(args.train_input, frozen, spec)
     lookup = validate_train(train, subset, validation, receipt, sp, policy)
     plans, slices = plan_epoch(train, policy, spec)
-    print(f"Planned {len(train):,} unique train clips | {len(train)-len(subset):,} outside the CTC subset"
-          f" | steps {spec['start_step']+1:,} through {plans[-1]['step']:,}", flush=True)
-    clips, restored = pilot.audit_clip_root(args.clips, args.archive, args.out, train + validation)
-    if shutil.disk_usage(args.out).free < policy["min_free_bytes"]:
-        raise OSError("Need 2 GiB free after preparing clips")
-    frontend = Frontend(clips)
     identity = dict(project_sha=head(ROOT), icefall_sha=CFG["icefall_revision"], seed=CFG["seed"],
                     precision=env["precision"], versions=env["versions"], tokenizer_sha256=FA_PIN["sha256"],
                     parent_report_sha256=spec["report_sha256"], parent_checkpoint_sha256=spec["checkpoint_sha256"],
@@ -247,8 +256,6 @@ def main():
                     frozen_sha256=sha(frozen / "frozen.json"), archive_sha256=receipt["archive_sha256"],
                     source_hashes={p.name: sha(p) for p in (Path(__file__), Path(ctc.__file__),
                         Path(continuation.__file__), Path(pilot.__file__), args.policy, args.continue_policy)})
-    write(args.out / "run.json", dict(identity=identity, environment=env, command=sys.argv,
-                                     feature_options=frontend.options, clip_root=str(clips)))
     baseline = {k: previous["history"][-1][k] for k in ("passes", "validation", "seen_train", "step", "lr", "checkpoint")}
     baseline.update(interval=0, full_train_clips=0)
     report = dict(scope="cv27_ctc_one_full_train_epoch", attempt=args.out.name, identity=identity, environment=env,
@@ -256,10 +263,40 @@ def main():
                   validation=receipt["selected"]["validation"], prior_ctc_subset=len(subset),
                   outside_prior_ctc_subset=len(train)-len(subset), limitations=previous["data"]["limitations"]),
                   quality_gate=receipt["quality_gate"], test_scored=False, scorer=previous["scorer"],
-                  clips_restored=restored, plan=plans, history=[baseline], status="running",
+                  plan=plans, history=[baseline], status="running",
                   durable_step=baseline["step"], full_train_clips=0, full_epoch_complete=False)
+    if interrupted:
+        if (interrupted["plan"] != plans or interrupted["history"][0] != baseline
+                or interrupted["policy"] != policy or min(interrupted["history"], key=ctc.rank) != interrupted["history"][-1]):
+            raise ValueError("Regenerated epoch, baseline or ranking differs from the reviewed attempt")
+        for path in (args.recovery_policy, Path(ctc_recover.__file__)):
+            identity["source_hashes"][path.name] = sha(path)
+        identity["recovered_checkpoint_sha256"] = interrupted["history"][-1]["checkpoint"]["sha256"]
+        report.update(history=list(interrupted["history"]), resume_attempt=interrupted["attempt"],
+                      durable_step=interrupted["durable_step"], full_train_clips=interrupted["full_train_clips"],
+                      recovery_policy=read(args.recovery_policy))
     if args.resume_dir:
         resume_history(args.resume_dir, args.out, report)
+        if interrupted and report["history"][:len(interrupted["history"])] != interrupted["history"]:
+            raise ValueError("RESUME_DIR is not descended from the reviewed interval-two recovery")
+    last = report["history"][-1]
+    print(f"Full pass | {len(train):,} clips | {len(train)-report['full_train_clips']:,} remaining"
+          f" | steps {last['step']+1:,} through {plans[-1]['step']:,}", flush=True)
+    required, clip_root = train + validation, args.clips
+    if interrupted:
+        required = ctc_recover.remaining_audio(slices, last["interval"], lookup, seen, validation)
+        clip_root = ctc_recover.clip_root(args, required)
+        checkpoint_size = ctc.checkpoint_path(args.out, last).stat().st_size
+        ctc_recover.check_space(args.out, policy, len(plans) - last["interval"], checkpoint_size)
+    clips, restored = pilot.audit_clip_root(clip_root, args.archive, args.out, required)
+    if interrupted:
+        ctc_recover.check_space(args.out, policy, len(plans) - last["interval"], checkpoint_size)
+    if shutil.disk_usage(args.out).free < policy["min_free_bytes"]:
+        raise OSError("Need 2 GiB free after preparing clips")
+    report["clips_restored"] = restored
+    frontend = Frontend(clips)
+    write(args.out / "run.json", dict(identity=identity, environment=env, command=sys.argv,
+                                     feature_options=frontend.options, clip_root=str(clips)))
     upstream = import_file("ctc_scaled_adam", verify(args.icefall / STREAM / "optim.py",
                                                      policy["upstream_optimizer_sha256"]))
     model = ctc.AcousticControl(recipe).cuda()
@@ -269,11 +306,12 @@ def main():
     compute = time.monotonic()
     deadline = compute + policy["session_seconds"]
     torch.cuda.reset_peak_memory_stats()
-    last = report["history"][-1]
     epoch = spec["completed_passes"]
+    expected = identity if last["interval"] else previous["identity"]
+    if interrupted and last["step"] == interrupted["durable_step"]:
+        expected = interrupted["identity"]
     step = ctc.restore_training_state(args.out if last["interval"] else parent, last,
-                                      identity if last["interval"] else previous["identity"],
-                                      model, optimizer, scheduler,
+                                      expected, model, optimizer, scheduler,
                                       passes=epoch + int(last["interval"] == len(plans)),
                                       eden_epoch=epoch if last["interval"] else epoch - 1)
     report.update(optimizer_steps=step, resumed_step=step)
@@ -283,6 +321,8 @@ def main():
         args.out / "PRIVATE-restored-validation.jsonl", last["validation"])
     try:
         for index in range(last["interval"], len(plans)):
+            if interrupted:
+                ctc_recover.check_space(args.out, policy, len(plans) - index, checkpoint_size)
             plan, batches = plans[index], slices[index]
             selected = {c.id: lookup[c.id] for batch in batches for c in batch}
             metrics = ctc.train_pass(model, optimizer, scheduler, batches, selected, epoch, frontend,
@@ -313,7 +353,7 @@ def main():
         report.update(status="incomplete", failure_type=type(exc).__name__)
     report.update(elapsed_seconds=time.monotonic()-start, compute_seconds=time.monotonic()-compute,
                   peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated())
-    finish(args, model, recipe, report, parent, previous)
+    finish(args, model, recipe, report, parent, previous, interrupted)
     if not report["full_epoch_complete"]:
         raise SystemExit(2)
 
