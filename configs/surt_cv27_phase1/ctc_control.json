@@ -1,0 +1,20 @@
+{
+  "training_project_sha": "62ea30a99e621c26b2f73b275207b2b8705ceead",
+  "icefall_sha": "f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1",
+  "upstream_optimizer_sha256": "b5aa38b01ffb83eaf850d42b709d611a21c7f0c832cf0a9c7eef874d76ee06f5",
+  "helper_sha256": "065848f7b74b392d5224d79a19392c854a1c3ec3ef0370797418043868d07bf3",
+  "pilot_report_sha256": "0739e5266f43725b465eb489b3f227a586ed9dfe55164649a34c92c1c895903b",
+  "seen_sample_sha256": "d56c1ec94d7558f720cca183f390bbca1c048691bf037b96ff99d4f8a020aaa7",
+  "train_clips": 4000,
+  "seen_clips": 128,
+  "validation_clips": 256,
+  "passes": 3,
+  "max_batch_seconds": 16,
+  "session_seconds": 2700,
+  "progress_updates": 100,
+  "min_free_bytes": 2147483648,
+  "seed": 20261209,
+  "base_lr": 0.005,
+  "clipping_scale": 2.0,
+  "eden": {"lr_batches": 5000, "lr_epochs": 3.5, "warmup_batches": 500}
+}
