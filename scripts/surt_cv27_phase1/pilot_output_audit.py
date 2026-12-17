@@ -10,6 +10,7 @@ import time
 
 import torch
 
+from corpus import DATASET, extract
 from fit import FIT, Frontend, load_frozen, load_state, runtime
 from phase_common import CFG, FA_PIN, ROOT, atomic, head, normalize_text, read, rows, sha, verify, write
 from recognition import Recipe, persian_tokenizer, strict
@@ -35,6 +36,26 @@ def extract_inputs(path, destination):
             with archive.extractfile(member) as stream:
                 atomic(target, lambda out: shutil.copyfileobj(stream, out))
     return destination
+
+
+def audit_clip_root(clips, archive, out, records):
+    names = {row["source_id"] for row in records}
+    if any(Path(name).name != name or not name.endswith(".mp3") for name in names):
+        raise ValueError("Invalid CV27 path in audit manifests")
+    missing = {name for name in names if not (clips / name).is_file()}
+    if not missing:
+        return clips, 0
+    if archive is None or not archive.is_file():
+        raise FileNotFoundError(f"{len(missing)} audit clips are missing. Mount the CV27 archive or the saved clip cache.")
+    recovered = out / "PRIVATE-clips"
+    print(f"Restoring {len(missing)} audit clips from the mounted CV27 archive", flush=True)
+    verify(archive, DATASET["archive_sha256"])
+    found = extract(archive, missing, recovered, time.monotonic() + CFG["data"]["preparation_seconds"])
+    if found != missing:
+        raise ValueError("The pinned CV27 archive is missing requested audit clips")
+    for name in names - missing:
+        (recovered / name).symlink_to((clips / name).resolve())
+    return recovered, len(found)
 
 
 @torch.inference_mode()
@@ -80,10 +101,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("pilot", "frozen", "icefall", "clips", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--archive", type=Path)
     args = parser.parse_args()
     started = time.monotonic()
     archive_path = args.pilot / "PRIVATE-recovery.tar.gz" if args.pilot.is_dir() else args.pilot
-    extracted = not (args.pilot / CHECKPOINT).is_file()
+    has_direct_inputs = (args.pilot / CHECKPOINT).is_file() and (
+        (args.pilot / "freeze" / "frozen.json").is_file() or (args.frozen / "frozen.json").is_file())
+    extracted = not has_direct_inputs
     parent = extract_inputs(archive_path, args.out / "PRIVATE-inputs") if extracted else args.pilot
     frozen = parent / "freeze" if (parent / "freeze" / "frozen.json").is_file() else args.frozen
     parent_report_path = parent / REPORT
@@ -110,7 +134,8 @@ def main():
     environment = runtime()
     recipe = Recipe(args.icefall)
     sp, _ = persian_tokenizer()
-    frontend = Frontend(args.clips)
+    clips, restored = audit_clip_root(args.clips, args.archive, args.out, validation + seen)
+    frontend = Frontend(clips)
     state = load_state(verify(parent / CHECKPOINT, CHECKPOINT_SHA256), identity)
     if state["step"] != 4412 or state["validation"] != baseline["validation"]:
         raise ValueError("Checkpoint does not match the recorded evaluation")
@@ -134,6 +159,7 @@ def main():
                      identity=identity, environment=environment, audit_source_sha256=sha(Path(__file__)),
                      checkpoint_sha256=CHECKPOINT_SHA256, parent_report_sha256=sha(parent_report_path),
                      training_sample_sha256=seen_set_sha256, matches_saved_validation_baseline=matches,
+                     clips_restored_from_archive=restored,
                      same_modal_single_piece=train_mode == validation_mode
                      if train_mode is not None and validation_mode is not None else None,
                      metrics=dict(seen_train=trained, validation=heldout), elapsed_seconds=time.monotonic() - started))
