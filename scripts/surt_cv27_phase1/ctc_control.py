@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 import hashlib
 import itertools
+import json
 import math
 from pathlib import Path
 import random
@@ -47,6 +48,10 @@ def inputs(args, policy, sp):
             or report["optimizer"] != dict(base_lr=policy["base_lr"], clipping_scale=policy["clipping_scale"])
             or report["reference_eden"] != policy["eden"]):
         raise ValueError("Reference pilot identity or optimizer mismatch")
+    return parent, frozen, report, *load_splits(parent, frozen, pins, policy, sp)
+
+
+def load_splits(parent, frozen, pins, policy, sp):
     verify(frozen / "frozen.json", pins["frozen_sha256"])
     receipt = frozen_receipt(frozen)
     verify(frozen / "validation.jsonl", pins["validation_sha256"])
@@ -69,7 +74,7 @@ def inputs(args, policy, sp):
     ))[:policy["seen_clips"]]
     if hashlib.sha256("\n".join(r["source_id"] for r in seen).encode()).hexdigest() != policy["seen_sample_sha256"]:
         raise ValueError("Seen-train sample differs from the previous audit")
-    return parent, frozen, report, receipt, train, seen, validation
+    return receipt, train, seen, validation
 
 
 def initial_encoder(path, expected, out):
@@ -313,7 +318,7 @@ def train_pass(model, optimizer, scheduler, sampler, lookup, epoch, frontend, re
             raise FloatingPointError("Nonfinite or zero gradient")
         step = report["optimizer_steps"] + 1
         proof = {}
-        if step == 1:
+        if step == report.get("resumed_step", 0) + 1:
             for name in ("encoder", "ctc_output"):
                 module = getattr(model, name)
                 candidate = next(((k, p) for k, p in module.named_parameters()
@@ -330,8 +335,9 @@ def train_pass(model, optimizer, scheduler, sampler, lookup, epoch, frontend, re
             changes = {k: (p.detach() - before).abs().max().item() for k, (p, before) in proof.items()}
             if not all(math.isfinite(x) and x > 0 for x in changes.values()):
                 raise FloatingPointError("Expected finite encoder and CTC head updates")
-            report["first_update"] = dict(gradient_norm=norm, max_absolute_change=changes,
-                                          lr=optimizer.param_groups[0]["lr"], loss=loss.item())
+            key = "first_resumed_update" if "resumed_step" in report else "first_update"
+            report[key] = dict(step=step, gradient_norm=norm, max_absolute_change=changes,
+                               lr=optimizer.param_groups[0]["lr"], loss=loss.item())
         used.update(ids)
         count += len(ids)
         batch_hash.update((",".join(ids) + "\n").encode())
@@ -374,7 +380,7 @@ def checkpoint_path(folder, entry):
 
 
 def prior_report(folder):
-    for name in (REPORT, "ctc-zipformer.json"):
+    for name in (REPORT, "ctc-zipformer.json", "ctc-continue.json"):
         if (folder / name).is_file():
             return read(folder / name)
     receipts = sorted(folder.glob("progress-[0-9][0-9].json"))
@@ -383,17 +389,20 @@ def prior_report(folder):
     return read(receipts[-1])
 
 
-def resume(folder, report, model, optimizer, scheduler):
+def resume(folder, report, model, optimizer, scheduler, *, parent_identity=None):
     previous = prior_report(folder)
     history = previous["history"]
-    if (previous["identity"] != report["identity"] or len(history) < 2
+    expected = parent_identity if parent_identity is not None else report["identity"]
+    if (previous["identity"] != expected or len(history) < 2
             or len(history) > report["policy"]["passes"]):
         raise ValueError("Resume requires an incomplete matching CTC run with a completed pass")
     last = history[-1]
-    state = load_state(checkpoint_path(folder, last), report["identity"])
+    state = load_state(checkpoint_path(folder, last), expected)
     step = last["step"]
+    # JSON object keys in the output-length histogram are strings on disk.
+    saved_validation = json.loads(json.dumps(state["validation"], allow_nan=False))
     if (state["step"] != step or state["completed_passes"] != len(history) - 1
-            or state["validation"] != last["validation"]):
+            or saved_validation != last["validation"]):
         raise ValueError("Inconsistent completed-pass checkpoint")
     strict(model, state["model"])
     set_step(model, step)
@@ -428,6 +437,15 @@ def finish(args, model, recipe, report, parent, frozen):
         files["source/ctc_zipformer.json"] = args.zipformer_policy
         if (out / "zipformer-import.json").is_file():
             files["zipformer-import.json"] = out / "zipformer-import.json"
+    if args.continue_policy:
+        import ctc_continue
+        report_name = ctc_continue.REPORT
+        files["source/ctc_continue.py"] = Path(ctc_continue.__file__)
+        files["source/ctc_continue.json"] = args.continue_policy
+        files["parent/ctc-control.json"] = parent / REPORT
+        baseline_step = report["continuation"]["start_step"]
+        if not any(e["step"] > baseline_step for e in trained):
+            trained = []
     files[report_name] = out / report_name
     if trained:
         best = min(trained, key=rank)
@@ -442,12 +460,22 @@ def finish(args, model, recipe, report, parent, frozen):
             }
         if args.zipformer_policy:
             ctc_zipformer.add_comparison(report, best)
+        if args.continue_policy:
+            baseline = next(e["validation"] for e in trained if e["step"] == baseline_step)
+            report["validation_comparisons"]["prior_ctc_selected"] = {
+                k + "_reduction": baseline[k] - validation[k] for k in ("word_errors", "character_errors")
+            }
         for entry in (best, trained[-1]):
             name = entry["checkpoint"]["file"]
             folder = out if (out / name).is_file() else args.resume_dir
+            if args.continue_policy and entry["step"] == baseline_step:
+                folder = parent
             files[name] = checkpoint_path(folder, entry)
         selected = best["checkpoint"]
-        state = load_state(files[selected["file"]], report["identity"])
+        selected_identity = report["identity"]
+        if args.continue_policy and best["step"] == baseline_step:
+            selected_identity = read(parent / REPORT)["identity"]
+        state = load_state(files[selected["file"]], selected_identity)
         strict(model, state["model"])
         encoder = {k: v for k, v in state["model"].items() if k.startswith("encoder.")}
         path = out / "PRIVATE-encoder.pt"
@@ -479,7 +507,9 @@ def main():
     for name in ("policy", "pilot", "frozen", "icefall", "clips", "archive", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--start", type=Path)
-    parser.add_argument("--zipformer-policy", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--zipformer-policy", type=Path)
+    mode.add_argument("--continue-policy", type=Path)
     parser.add_argument("--resume-dir", type=Path)
     parser.add_argument("--authorized", action="store_true")
     args = parser.parse_args()
@@ -494,7 +524,14 @@ def main():
     env = runtime()
     recipe = Recipe(args.icefall)
     sp, _ = persian_tokenizer()
-    parent, frozen, previous, receipt, train, seen, validation = inputs(args, policy, sp)
+    if args.continue_policy:
+        import ctc_continue
+        continuation, parent, previous = ctc_continue.restore_inputs(args, policy, env)
+        frozen = parent / "freeze"
+        receipt, train, seen, validation = load_splits(parent, frozen, previous["identity"], policy, sp)
+        policy = dict(policy, passes=continuation["target_passes"])
+    else:
+        parent, frozen, previous, receipt, train, seen, validation = inputs(args, policy, sp)
     pins = previous["identity"]
     upstream = import_file("ctc_scaled_adam", verify(args.icefall / STREAM / "optim.py",
                                                      policy["upstream_optimizer_sha256"]))
@@ -506,6 +543,8 @@ def main():
             import_receipt = prior_report(args.resume_dir)["encoder_import"]
         else:
             initial, import_receipt = ctc_zipformer.load_encoder(args, recipe, spec)
+    elif args.continue_policy:
+        source, digest = pins["encoder_source"], pins["encoder_input_sha256"]
     elif not args.resume_dir:
         if not args.start:
             raise ValueError("Mount the first epoch warm-start.pt or provide START_INPUT")
@@ -528,6 +567,10 @@ def main():
     if args.zipformer_policy:
         identity.update(zipformer_policy_sha256=sha(args.zipformer_policy),
                         zipformer_loader_sha256=sha(Path(ctc_zipformer.__file__)))
+    if args.continue_policy:
+        identity.update(continue_policy_sha256=sha(args.continue_policy),
+                        continuation_source_sha256=sha(Path(ctc_continue.__file__)),
+                        parent_checkpoint_sha256=continuation["checkpoint_sha256"])
     write(args.out / "run.json", dict(identity=identity, environment=env, command=sys.argv,
                                      feature_options=frontend.options, clip_root=str(clips)))
     report = dict(scope="cv27_ctc_acoustic_control", attempt=args.out.name, identity=identity, policy=policy,
@@ -539,9 +582,12 @@ def main():
     if args.zipformer_policy:
         report.update(scope="cv27_ctc_librispeech_encoder_comparison", zipformer_policy=spec,
                       encoder_import=import_receipt, rnnt_trace=None)
+    if args.continue_policy:
+        report.update(scope="cv27_ctc_surt_continuation", continuation=continuation,
+                      pilot_validation=previous["pilot_validation"])
     fix_random_seed(policy["seed"])
     model = AcousticControl(recipe)
-    if not args.resume_dir:
+    if not args.resume_dir and not args.continue_policy:
         strict(model.encoder, initial)
         del initial
     model.cuda()
@@ -575,7 +621,12 @@ def main():
             write(args.out / f"progress-{epoch:02}.json", report)
 
     try:
-        if args.resume_dir:
+        if args.continue_policy:
+            resume(args.resume_dir or parent, report, model, optimizer, scheduler,
+                   parent_identity=None if args.resume_dir else pins)
+            ctc_continue.verify_resume(report, model, optimizer, scheduler, measure, frontend, validation,
+                                       sp, deadline, args.out)
+        elif args.resume_dir:
             resume(args.resume_dir, report, model, optimizer, scheduler)
             print(f"Resumed CTC from step {report['optimizer_steps']}", flush=True)
         else:
@@ -589,8 +640,12 @@ def main():
             scheduler.step_epoch(0)
             evaluate(0)
         for epoch in range(len(report["history"]) - 1, policy["passes"]):
+            if args.continue_policy:
+                plan = ctc_continue.schedule(sampler_for(train, policy), policy, epoch, report["optimizer_steps"])
+            else:
+                plan = previous["history"][epoch + 1]
             metrics = train_pass(model, optimizer, scheduler, sampler, lookup, epoch, frontend, report,
-                                 deadline, previous["history"][epoch + 1])
+                                 deadline, plan)
             evaluate(epoch + 1, **metrics)
         report["status"] = "complete"
     except (TimeoutError, FloatingPointError, ValueError, RuntimeError, OSError) as exc:

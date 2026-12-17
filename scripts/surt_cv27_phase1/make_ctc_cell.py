@@ -11,7 +11,7 @@ POLICY = HERE.parents[1] / "configs/surt_cv27_phase1/ctc_control.json"
 HEADER = r'''%%bash
 set -euo pipefail
 umask 077
-PILOT_INPUT=""  # Optional absolute path to pilot-lr005.WlQKIj/PRIVATE-recovery.tar.gz.
+__SOURCE_SETTING__
 __ENCODER_SETTING__
 RESUME_DIR=""   # Optional unpacked, interrupted CTC output folder. Leave empty on first run.
 ENV_FILE=/tmp/surt-cv27-phase1-notebook.env
@@ -36,7 +36,9 @@ trap 'rc=$?; printf "CTC control exit %s | %s\n" "$rc" "$CELL_LOG"; exit "$rc"' 
         exit 1
     fi
     EPOCH_ONE="$PHASE_HOME/runs/cv27-p1-first-epoch-01"
-    PILOT_REL=predictor-c-pilots/pilot-lr005.WlQKIj
+'''
+
+PILOT = r'''    PILOT_REL=predictor-c-pilots/pilot-lr005.WlQKIj
     if [[ -z "$PILOT_INPUT" && -f "$PHASE_HOME/$PILOT_REL/PRIVATE-recovery.tar.gz" ]]; then
         PILOT_INPUT="$PHASE_HOME/$PILOT_REL/PRIVATE-recovery.tar.gz"
     fi
@@ -48,6 +50,23 @@ trap 'rc=$?; printf "CTC control exit %s | %s\n" "$rc" "$CELL_LOG"; exit "$rc"' 
         printf 'Set PILOT_INPUT to the mounted pilot-lr005.WlQKIj/PRIVATE-recovery.tar.gz.\n' >&2
         exit 1
     fi
+'''
+
+CONTINUE = r'''    saved=control.0fTova/PRIVATE-ctc-recovery.tar.gz
+    if [[ -z "$CONTROL_INPUT" && -f "$PROBE_ROOT/$saved" ]]; then
+        CONTROL_INPUT="$PROBE_ROOT/$saved"
+    fi
+    if [[ -z "$CONTROL_INPUT" ]]; then
+        mapfile -d '' -t candidates < <(find /kaggle/input -type f -path "*/$saved" -print0)
+        if (( ${#candidates[@]} == 1 )); then CONTROL_INPUT="${candidates[0]}"; fi
+    fi
+    if [[ -z "$CONTROL_INPUT" || ! -e "$CONTROL_INPUT" ]]; then
+        echo "Attach the original SURT CTC output and set CONTROL_INPUT to $saved" >&2
+        exit 1
+    fi
+    PILOT_INPUT="$CONTROL_INPUT"
+    args=(--continue-policy "$OUT/ctc_continue.json")
+    if [[ -n "$RESUME_DIR" ]]; then args+=(--resume-dir "$RESUME_DIR"); fi
 '''
 
 BASE_START = r'''    args=()
@@ -104,17 +123,30 @@ FOOTER = r'''    python -u "$OUT/ctc_control.py" --policy "$OUT/ctc_control.json
 '''
 
 
-def render(zipformer=False):
+def render(zipformer=False, continuation=False):
     policy = json.loads(POLICY.read_text())
+    source = 'PILOT_INPUT=""  # Optional absolute path to pilot-lr005.WlQKIj/PRIVATE-recovery.tar.gz.'
+    attempt = "zipformer" if zipformer else "control"
     setting = ('ZIPFORMER_INPUT=""  # Optional official zipformer_base.pt. Otherwise reuse cache or fetch on Kaggle.'
                if zipformer else 'START_INPUT=""  # Optional warm-start.pt, epoch-one PRIVATE-recovery.tar.gz or pinned English Base.')
+    if continuation:
+        source = 'CONTROL_INPUT=""  # Optional full path to control.0fTova/PRIVATE-ctc-recovery.tar.gz.'
+        setting = "# Continue the verified full CTC checkpoint from pass 3 to pass 6."
+        attempt = "continue"
     yield (HEADER.replace("__PROJECT_SHA__", policy["training_project_sha"])
-           .replace("__ENCODER_SETTING__", setting).replace("__ATTEMPT__", "zipformer" if zipformer else "control"))
-    yield ZIPFORMER_START if zipformer else BASE_START
-    yield ACTIVATE
+           .replace("__SOURCE_SETTING__", source).replace("__ENCODER_SETTING__", setting)
+           .replace("__ATTEMPT__", attempt))
+    if continuation:
+        yield CONTINUE
+    else:
+        yield PILOT
+        yield ZIPFORMER_START if zipformer else BASE_START
+    yield ACTIVATE.replace("Pilot input", "CTC recovery") if continuation else ACTIVATE
     sources = [POLICY, HERE / "pilot_output_audit.py", HERE / "ctc_control.py"]
     if zipformer:
         sources.extend((POLICY.with_name("ctc_zipformer.json"), HERE / "ctc_zipformer.py"))
+    if continuation:
+        sources.extend((POLICY.with_name("ctc_continue.json"), HERE / "ctc_continue.py"))
     for path in sources:
         body = path.read_bytes()
         digest = hashlib.sha256(body).hexdigest()
@@ -129,5 +161,8 @@ def render(zipformer=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--zipformer", action="store_true", help="Use the pinned single-speaker encoder")
-    print("".join(render(parser.parse_args().zipformer)), end="")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--zipformer", action="store_true", help="Use the pinned single-speaker encoder")
+    mode.add_argument("--continue-ctc", action="store_true", help="Extend the reviewed CTC baseline")
+    args = parser.parse_args()
+    print("".join(render(args.zipformer, args.continue_ctc)), end="")

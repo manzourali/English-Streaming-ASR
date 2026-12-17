@@ -1,0 +1,9 @@
+{
+  "attempt": "control.0fTova",
+  "report_sha256": "8d88e6b313a8e3b15e73610878e9e56a117198e8d1910f449f81d50293461cd2",
+  "checkpoint_sha256": "05f96ffa4f0a969bf00dad828ee14e706aec5caf3d59ecf1c6ad3fd2dac78b8b",
+  "control_policy_sha256": "bb3b1bfbce970ce3f75d65cb58da68c27cc0e64166f7a27add3e09e8829bc2f7",
+  "start_step": 4412,
+  "completed_passes": 3,
+  "target_passes": 6
+}
