@@ -192,15 +192,24 @@ def inspect_rnnt(recipe, parent, report, frontend, validation, deadline):
                 trace = recipe.greedy(model, encoded, max_sym_per_frame=1, return_timestamps=True)
             finally:
                 hook.remove()
+            # Pinned greedy_search returns DecodingResults([hyp], [timestamp]) even for B=1.
+            if len(trace.hyps) != 1 or len(trace.timestamps) != 1:
+                raise ValueError("Expected one utterance in the timestamped Icefall greedy result")
+            tokens, timestamps = trace.hyps[0], trace.timestamps[0]
+            if len(scores) != n:
+                raise ValueError(f"Greedy visited {len(scores)} joiner frames for {n} encoder frames")
             winners = torch.stack(scores).argmax(-1).tolist()
             emitted = [t for t, i in enumerate(winners) if i not in (0, 2)]
-            if (len(winners) != n or emitted != trace.timestamps
-                    or [winners[t] for t in emitted] != trace.hyps):
-                raise ValueError("Native greedy trace does not match the joiner argmax path")
+            if emitted != timestamps:
+                raise ValueError(f"Greedy timestamps differ from joiner emissions "
+                                 f"(greedy={len(timestamps)}, joiner={len(emitted)}, frames={n})")
+            if [winners[t] for t in emitted] != tokens:
+                raise ValueError(f"Greedy token IDs differ from joiner argmax "
+                                 f"(greedy={len(tokens)}, joiner={len(emitted)}, frames={n})")
             decisions.update(frames=n, blanks=winners.count(0), unknowns=winners.count(2),
                              emitted=len(emitted), after_first=n - emitted[0] - 1 if emitted else 0,
                              blanks_after_first=winners[emitted[0]+1:].count(0) if emitted else 0)
-            outputs[tuple(trace.hyps)] += 1
+            outputs[tuple(tokens)] += 1
             if len(emitted) == 1:
                 quarters[1 + 4 * emitted[0] // n] += 1
                 positions["first_frame" if emitted[0] == 0 else
