@@ -1,0 +1,13 @@
+{
+  "attempt": "continue.NHiJzT",
+  "report_sha256": "1537be69b1cf8df4caece5463846f64f663ddfb9e5f5c186a62f928e20559d02",
+  "checkpoint_sha256": "c8cceb00c39b1ade62b82e58d233c7b3e2125bfd8cf1a84599874cd4b1ebb16b",
+  "control_policy_sha256": "bb3b1bfbce970ce3f75d65cb58da68c27cc0e64166f7a27add3e09e8829bc2f7",
+  "start_step": 8839,
+  "completed_passes": 6,
+  "full_train_sha256": "a310a7fd089f7185e5dc911f86f83aafb5d90647cfe6437689bfa00ac26abd10",
+  "train_clips": 30411,
+  "full_epochs": 1,
+  "validation_intervals": 4,
+  "session_seconds": 5400
+}

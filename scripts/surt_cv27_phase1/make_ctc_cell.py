@@ -69,6 +69,37 @@ CONTINUE = r'''    saved=control.0fTova/PRIVATE-ctc-recovery.tar.gz
     if [[ -n "$RESUME_DIR" ]]; then args+=(--resume-dir "$RESUME_DIR"); fi
 '''
 
+FULL_TRAIN = r'''    if [[ -z "$TRAIN_INPUT" ]]; then
+        rel=runs/cv27-p1-first-epoch-01/freeze/train.jsonl
+        bundle=runs/cv27-p1-first-epoch-01/bundle/PRIVATE-recovery.tar.gz
+        if [[ -f "$PHASE_HOME/$rel" ]]; then
+            TRAIN_INPUT="$PHASE_HOME/$rel"
+        elif [[ -n "${FROZEN_DIR:-}" && -f "$FROZEN_DIR/train.jsonl" ]] &&
+             printf '%s  %s\n' '__TRAIN_SHA256__' "$FROZEN_DIR/train.jsonl" | sha256sum --check --status; then
+            TRAIN_INPUT="$FROZEN_DIR/train.jsonl"
+        else
+            mapfile -d '' -t manifests < <(find /kaggle/input -type f -path '*/freeze/train.jsonl' -print0)
+            for candidate in "${manifests[@]}"; do
+                if printf '%s  %s\n' '__TRAIN_SHA256__' "$candidate" | sha256sum --check --status; then
+                    TRAIN_INPUT="$candidate"
+                    break
+                fi
+            done
+        fi
+        if [[ -z "$TRAIN_INPUT" && -f "$PHASE_HOME/$bundle" ]]; then TRAIN_INPUT="$PHASE_HOME/$bundle"; fi
+        if [[ -z "$TRAIN_INPUT" ]]; then
+            mapfile -d '' -t bundles < <(find /kaggle/input -type f -path "*/$bundle" -print0)
+            if (( ${#bundles[@]} == 1 )); then TRAIN_INPUT="${bundles[0]}"; fi
+        fi
+    fi
+    if [[ -z "$TRAIN_INPUT" || ! -e "$TRAIN_INPUT" ]]; then
+        echo 'Set TRAIN_INPUT to cv27-p1-first-epoch-01/freeze/train.jsonl or its bundle/PRIVATE-recovery.tar.gz.' >&2
+        exit 1
+    fi
+    printf 'Frozen full train source: %s\n' "$TRAIN_INPUT"
+    args+=(--train-input "$TRAIN_INPUT")
+'''
+
 BASE_START = r'''    args=()
     if [[ -n "$RESUME_DIR" ]]; then
         args+=(--resume-dir "$RESUME_DIR")
@@ -123,7 +154,7 @@ FOOTER = r'''    python -u "$OUT/ctc_control.py" --policy "$OUT/ctc_control.json
 '''
 
 
-def render(zipformer=False, continuation=False):
+def render(zipformer=False, continuation=False, full_train=False):
     policy = json.loads(POLICY.read_text())
     source = 'PILOT_INPUT=""  # Optional absolute path to pilot-lr005.WlQKIj/PRIVATE-recovery.tar.gz.'
     attempt = "zipformer" if zipformer else "control"
@@ -133,20 +164,32 @@ def render(zipformer=False, continuation=False):
         source = 'CONTROL_INPUT=""  # Optional full path to control.0fTova/PRIVATE-ctc-recovery.tar.gz.'
         setting = "# Continue the verified full CTC checkpoint from pass 3 to pass 6."
         attempt = "continue"
+    if full_train:
+        spec_path = POLICY.with_name("ctc_full_train.json")
+        spec = json.loads(spec_path.read_text())
+        source = f'CONTROL_INPUT=""  # Optional path to {spec["attempt"]}/PRIVATE-ctc-recovery.tar.gz.'
+        setting = 'TRAIN_INPUT=""  # Optional path to the original freeze/train.jsonl or epoch-one PRIVATE-recovery.tar.gz.'
+        attempt = "full-train"
     yield (HEADER.replace("__PROJECT_SHA__", policy["training_project_sha"])
            .replace("__SOURCE_SETTING__", source).replace("__ENCODER_SETTING__", setting)
            .replace("__ATTEMPT__", attempt))
-    if continuation:
+    if full_train:
+        yield (CONTINUE.replace("control.0fTova", spec["attempt"]).replace("ctc_continue.json", spec_path.name)
+               .replace("original SURT CTC output", "sixth pass CTC output"))
+        yield FULL_TRAIN.replace("__TRAIN_SHA256__", spec["full_train_sha256"])
+    elif continuation:
         yield CONTINUE
     else:
         yield PILOT
         yield ZIPFORMER_START if zipformer else BASE_START
-    yield ACTIVATE.replace("Pilot input", "CTC recovery") if continuation else ACTIVATE
+    yield ACTIVATE.replace("Pilot input", "CTC recovery") if continuation or full_train else ACTIVATE
     sources = [POLICY, HERE / "pilot_output_audit.py", HERE / "ctc_control.py"]
     if zipformer:
         sources.extend((POLICY.with_name("ctc_zipformer.json"), HERE / "ctc_zipformer.py"))
     if continuation:
         sources.extend((POLICY.with_name("ctc_continue.json"), HERE / "ctc_continue.py"))
+    if full_train:
+        sources.extend((spec_path, HERE / "ctc_continue.py", HERE / "ctc_full_train.py"))
     for path in sources:
         body = path.read_bytes()
         digest = hashlib.sha256(body).hexdigest()
@@ -156,7 +199,10 @@ def render(zipformer=False, continuation=False):
 {body.decode('utf-8')}CV27_END_SOURCE
     printf '%s  %s\\n' '{digest}' "$OUT/{path.name}" | sha256sum --check
 """
-    yield FOOTER
+    if full_train:
+        yield FOOTER.replace("ctc_control.py", "ctc_full_train.py").replace('--frozen "$EPOCH_ONE/freeze" ', '')
+    else:
+        yield FOOTER
 
 
 if __name__ == "__main__":
@@ -164,5 +210,6 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--zipformer", action="store_true", help="Use the pinned single-speaker encoder")
     mode.add_argument("--continue-ctc", action="store_true", help="Extend the reviewed CTC baseline")
+    mode.add_argument("--full-train", action="store_true", help="One full CV27 pass from the reviewed sixth pass")
     args = parser.parse_args()
-    print("".join(render(args.zipformer, args.continue_ctc)), end="")
+    print("".join(render(args.zipformer, args.continue_ctc, args.full_train)), end="")

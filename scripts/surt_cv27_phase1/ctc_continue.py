@@ -1,6 +1,5 @@
 """Continue the reviewed SURT-initialized CTC model from a complete pass boundary."""
 import hashlib
-from pathlib import Path
 import shutil
 import tarfile
 
@@ -13,16 +12,16 @@ REPORT = "ctc-continue.json"
 PARENT = "ctc-control.json"
 
 
-def restore_inputs(args, policy, environment):
+def restore_inputs(args, policy, environment, *, report_name=PARENT):
     spec = read(args.continue_policy)
     verify(args.policy, spec["control_policy_sha256"])
     bundle = args.pilot / "PRIVATE-ctc-recovery.tar.gz" if args.pilot.is_dir() else args.pilot
     if not bundle.is_file():
-        raise FileNotFoundError("Set CONTROL_INPUT to the original control.0fTova/PRIVATE-ctc-recovery.tar.gz")
+        raise FileNotFoundError(f"Set CONTROL_INPUT to {spec['attempt']}/PRIVATE-ctc-recovery.tar.gz")
     parent = args.out / "PRIVATE-parent"
     parent.mkdir()
     checkpoint = f"PRIVATE-ctc-{spec['start_step']:06}.pt"
-    limits = {PARENT: 2**20, checkpoint: 512 * 2**20, "PRIVATE-train-subset.jsonl": 64 * 2**20,
+    limits = {report_name: 2**20, checkpoint: 512 * 2**20, "PRIVATE-train-subset.jsonl": 64 * 2**20,
               "freeze/validation.jsonl": 8 * 2**20, "freeze/frozen.json": 8 * 2**20}
     with tarfile.open(bundle, "r|gz") as archive:
         for member in archive:
@@ -37,7 +36,7 @@ def restore_inputs(args, policy, environment):
             del limits[member.name]
     if limits:
         raise ValueError(f"Missing required CTC recovery files: {sorted(limits)}")
-    old = read(verify(parent / PARENT, spec["report_sha256"]))
+    old = read(verify(parent / report_name, spec["report_sha256"]))
     verify(parent / checkpoint, spec["checkpoint_sha256"])
     pins = old["identity"]
     last = old["history"][-1]

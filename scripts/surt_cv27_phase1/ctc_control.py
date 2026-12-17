@@ -291,11 +291,17 @@ def sampler_for(train, policy):
                             drop_last=False, seed=policy["seed"])
 
 
-def train_pass(model, optimizer, scheduler, sampler, lookup, epoch, frontend, report, deadline, reference):
+def train_pass(model, optimizer, scheduler, sampler, lookup, epoch, frontend, report, deadline, reference,
+               *, interval=None):
     policy = report["policy"]
     scheduler.step_epoch(epoch)
-    sampler.set_epoch(epoch)
-    fix_random_seed(policy["seed"] + epoch)
+    if interval is None:
+        sampler.set_epoch(epoch)
+        fix_random_seed(policy["seed"] + epoch)
+    else:
+        # A slice of one precomputed full-epoch sampler. Validation and checkpoint
+        # serialization must not change the RNG stream for the next slice.
+        fix_random_seed(interval["seed"])
     model.train()
     used, batch_hash = Counter(), hashlib.sha256()
     loss_sum = peak_norm = 0.0
@@ -344,13 +350,19 @@ def train_pass(model, optimizer, scheduler, sampler, lookup, epoch, frontend, re
         peak_norm = max(norm, peak_norm)
         loss_sum += loss.item()
         if step % policy["progress_updates"] == 0 or count == len(lookup):
-            done = (epoch * len(lookup) + count) / (policy["passes"] * len(lookup))
+            if interval is None:
+                done = (epoch * len(lookup) + count) / (policy["passes"] * len(lookup))
+                position = f"pass {epoch+1}/{policy['passes']} | {count}/{len(lookup)}"
+            else:
+                processed = interval["offset"] + count
+                done = processed / policy["train_clips"]
+                position = f"full train | {processed}/{policy['train_clips']}"
             filled = int(24 * done)
-            print(f"[{'#' * filled}{'.' * (24 - filled)}] {done:.1%} | pass {epoch+1}/{policy['passes']}"
-                  f" | {count}/{len(lookup)} | step {step} | mean CTC {loss_sum/count:.3f}", flush=True)
+            print(f"[{'#' * filled}{'.' * (24 - filled)}] {done:.1%} | {position}"
+                  f" | step {step} | mean CTC {loss_sum/count:.3f}", flush=True)
     if (used != Counter(lookup.keys()) or report["optimizer_steps"] != reference["step"]
             or batch_hash.hexdigest() != reference["batch_order_sha256"]):
-        raise ValueError("Coverage or batch order differs from the original pilot")
+        raise ValueError("Coverage or batch order differs from the expected plan")
     if {v["step"] for v in optimizer.state.values()} != {report["optimizer_steps"]}:
         raise ValueError("ScaledAdam step mismatch")
     return dict(train_clips=count, train_ctc_loss_per_clip=loss_sum / count, peak_gradient_norm=peak_norm,
@@ -396,12 +408,19 @@ def resume(folder, report, model, optimizer, scheduler, *, parent_identity=None)
     if (previous["identity"] != expected or len(history) < 2
             or len(history) > report["policy"]["passes"]):
         raise ValueError("Resume requires an incomplete matching CTC run with a completed pass")
-    last = history[-1]
+    step = restore_training_state(folder, history[-1], expected, model, optimizer, scheduler,
+                                  passes=len(history) - 1, eden_epoch=len(history) - 2)
+    # Every pass explicitly re-seeds the sampler, Python, NumPy and Torch.
+    report.update(history=history, optimizer_steps=step, resumed_step=step,
+                  first_update=previous["first_update"], rnnt_trace=previous["rnnt_trace"])
+
+
+def restore_training_state(folder, last, expected, model, optimizer, scheduler, *, passes, eden_epoch):
     state = load_state(checkpoint_path(folder, last), expected)
     step = last["step"]
     # JSON object keys in the output-length histogram are strings on disk.
     saved_validation = json.loads(json.dumps(state["validation"], allow_nan=False))
-    if (state["step"] != step or state["completed_passes"] != len(history) - 1
+    if (state["step"] != step or state["completed_passes"] != passes
             or saved_validation != last["validation"]):
         raise ValueError("Inconsistent completed-pass checkpoint")
     strict(model, state["model"])
@@ -409,16 +428,29 @@ def resume(folder, report, model, optimizer, scheduler, *, parent_identity=None)
     optimizer.load_state_dict(state["optimizer"])
     scheduler.load_state_dict(state["scheduler"])
     if ({v["step"] for v in optimizer.state.values()} != {step}
-            or (scheduler.batch, scheduler.epoch) != (step, last["passes"] - 1)):
+            or (scheduler.batch, scheduler.epoch) != (step, eden_epoch)):
         raise ValueError("Optimizer or scheduler cursor mismatch")
-    # Every pass explicitly re-seeds the sampler, Python, NumPy and Torch.
-    report.update(history=history, optimizer_steps=step, resumed_step=step,
-                  first_update=previous["first_update"], rnnt_trace=previous["rnnt_trace"])
+    return step
 
 
 def rank(entry):
     v = entry["validation"]
     return v["word_errors"], v["character_errors"], v["empty_normalized_texts"], entry["step"]
+
+
+def export_encoder(out, model, recipe, best, checkpoint_file, selected_identity, identity):
+    state = load_state(checkpoint_file, selected_identity)
+    strict(model, state["model"])
+    encoder = {k: v for k, v in state["model"].items() if k.startswith("encoder.")}
+    path = out / "PRIVATE-encoder.pt"
+    export = dict(model=encoder, scope="ctc_diagnostic_encoder_only", identity=identity,
+                  source_checkpoint_sha256=best["checkpoint"]["sha256"], step=best["step"])
+    atomic(path, lambda stream: torch.save(export, stream))
+    loaded = load_state(path, identity)["model"]
+    target = recipe.single()
+    strict(target.encoder, {k.removeprefix("encoder."): v for k, v in loaded.items()})
+    return dict(file=path.name, sha256=sha(path), strict_single_encoder_reload=True,
+                tensors=len(encoder), scope=export["scope"])
 
 
 def finish(args, model, recipe, report, parent, frozen):
@@ -475,20 +507,11 @@ def finish(args, model, recipe, report, parent, frozen):
         selected_identity = report["identity"]
         if args.continue_policy and best["step"] == baseline_step:
             selected_identity = read(parent / REPORT)["identity"]
-        state = load_state(files[selected["file"]], selected_identity)
-        strict(model, state["model"])
-        encoder = {k: v for k, v in state["model"].items() if k.startswith("encoder.")}
-        path = out / "PRIVATE-encoder.pt"
-        export = dict(model=encoder, scope="ctc_diagnostic_encoder_only", identity=report["identity"],
-                      source_checkpoint_sha256=selected["sha256"], step=best["step"])
-        atomic(path, lambda stream: torch.save(export, stream))
-        loaded = load_state(path, report["identity"])["model"]
-        target = recipe.single()
-        strict(target.encoder, {k.removeprefix("encoder."): v for k, v in loaded.items()})
-        files[path.name] = path
+        export = export_encoder(out, model, recipe, best, files[selected["file"]],
+                                selected_identity, report["identity"])
+        files[export["file"]] = out / export["file"]
         report.update(selected_step=best["step"], durable_step=trained[-1]["step"],
-                      encoder_export=dict(file=path.name, sha256=sha(path), strict_single_encoder_reload=True,
-                                          tensors=len(encoder), scope=export["scope"]))
+                      encoder_export=export)
     write(out / report_name, report)
     print(f"Share only the aggregate report: {out / report_name}", flush=True)
     if trained:
