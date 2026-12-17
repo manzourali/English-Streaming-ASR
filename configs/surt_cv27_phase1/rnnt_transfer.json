@@ -1,0 +1,27 @@
+{
+  "attempt": "resume-full.lMgIBj",
+  "report_sha256": "d42cc59bd51e9d654adb415094ab18c4494a0d9ee80f9d184470b1aa7e783073",
+  "selected_step": 17230,
+  "durable_step": 20027,
+  "checkpoint_sha256": "e226527cd2deec15a4edb92ee3062e8c326bb3e51310f741bd14de5cd3fb998a",
+  "encoder_sha256": "05eb3450441c863eae8c37f454276c0119b62eb6c559c295b0684d51d9f271c3",
+  "control_policy_sha256": "bb3b1bfbce970ce3f75d65cb58da68c27cc0e64166f7a27add3e09e8829bc2f7",
+  "train_subset_sha256": "400a74d1dae17ade5f8aae626ef1a42b106848d570fc499f8c0c2bc42286ea13",
+  "loss_warmup_steps": 2000,
+  "session_seconds": 5400,
+  "min_free_bytes": 2147483648,
+  "previous_pilot": {
+    "attempt": "pilot-lr005.WlQKIj",
+    "report_sha256": "0739e5266f43725b465eb489b3f227a586ed9dfe55164649a34c92c1c895903b",
+    "steps": [1475, 2943, 4412],
+    "batch_order_sha256": [
+      "f9c917d590b38ea59eeb594f8eedb1dfaa3c76a72836c3672db5c5d51a30f8a5",
+      "8cd772de3c98a18ad85155fe5eee7a5a09c288c33c2b1276fbc2ad36be2aa89d",
+      "60075828cf3fb81dbc79df681f1081bcea428e0908083f3f838c556b186b9a97"
+    ],
+    "word_errors": 1557,
+    "reference_words": 1577,
+    "character_errors": 5878,
+    "reference_characters": 6271
+  }
+}
