@@ -229,6 +229,77 @@ def set_counts(model, step, spec):
     ctc.set_step(model.encoder, spec["encoder_start"] + encoder_updates(step, spec))
 
 
+def batch_probe(recipe, model, frontend, train, lookup, report, deadline):
+    """Time the same train prefix in both orders without touching either optimizer."""
+    spec, policy = report["policy"], report["parent_policy"]
+    probe = spec["batch_probe"]
+    limits, count = probe["seconds"], probe["train_clips"]
+    if limits[0] != policy["max_batch_seconds"]:
+        raise ValueError("Probe baseline differs from training")
+    plans, results, reference = {}, {}, None
+    for limit in limits:
+        _, parts = schedule(train, dict(policy, max_batch_seconds=limit), spec)
+        ids, batches = [], []
+        for part in parts:
+            for cuts in part:
+                batch = [c.id for c in cuts[:count-len(ids)]]
+                ids.extend(batch)
+                batches.append([lookup[name] for name in batch])
+                if len(ids) == count:
+                    break
+            if len(ids) == count:
+                break
+        if len(ids) != count or (reference is not None and ids != reference):
+            raise ValueError("Batch comparison requires identical train clips and order")
+        reference = ids
+        plans[limit] = batches
+        results[str(limit)] = dict(planned_epoch_updates=sum(map(len, parts)), batches=len(batches), seconds=[])
+
+    def measure(limit):
+        trial = recipe.single().cuda()
+        trial.load_state_dict(model.state_dict(), strict=True)
+        set_counts(trial, report["optimizer_steps"], spec)
+        trial.train()
+        fix_random_seed(policy["seed"])
+        batches = plans[limit]
+        for i, records in enumerate([batches[0], *batches]):
+            ctc.check_time(deadline)
+            if i == 1:
+                torch.cuda.synchronize()
+                torch.cuda.reset_peak_memory_stats()
+                start = time.perf_counter()
+            trial.zero_grad(set_to_none=True)
+            x, lens = frontend.batch(records)
+            loss, _ = losses(trial, x, lens, records)
+            loss.backward()
+            norm = torch.stack([p.grad.detach().norm() for p in trial.parameters() if p.grad is not None]).norm().item()
+            if not math.isfinite(norm) or norm <= 0:
+                raise FloatingPointError("Invalid probe gradient")
+        torch.cuda.synchronize()
+        return time.perf_counter()-start, torch.cuda.max_memory_allocated()
+
+    for limit in [*limits, *reversed(limits)]:
+        result = results[str(limit)]
+        if "failure" in result:
+            continue
+        try:
+            elapsed, peak = measure(limit)
+        except (torch.cuda.OutOfMemoryError, FloatingPointError) as exc:
+            if limit == limits[0]:
+                raise
+            result["failure"] = type(exc).__name__
+            print(f"Batch probe | {limit}s failed | {type(exc).__name__} | keeping {limits[0]}s", flush=True)
+            continue
+        result["seconds"].append(elapsed)
+        result["peak_bytes_including_training_model"] = max(result.get("peak_bytes_including_training_model", 0), peak)
+        print(f"Batch probe | {limit}s | {count} train clips in {elapsed:.2f}s | no optimizer updates", flush=True)
+    torch.cuda.reset_peak_memory_stats()
+    a, b = [results[str(limit)] for limit in limits]
+    ratio = sum(a["seconds"])/sum(b["seconds"]) if "failure" not in b else None
+    return dict(train_clips=count, order_sha256=hashlib.sha256("\n".join(reference).encode()).hexdigest(),
+                optimizer_updates=0, training_seconds_limit=limits[0], forward_backward_speedup=ratio, results=results)
+
+
 def train_interval(model, opts, frontend, batches, lookup, plan, report, deadline):
     spec = report["policy"]
     model.train()
@@ -392,6 +463,9 @@ def run(args, report, start):
     plans, parts = schedule(train, policy, spec)
     sources = [args.policy, Path(__file__), Path(full.__file__), Path(full.continuation.__file__),
                Path(ctc.__file__), Path(pilot.__file__), Path(transfer.__file__)]
+    if "fbank" in spec:
+        import rnnt_fbank
+        sources.append(Path(rnnt_fbank.__file__))
     identity = dict(prior["identity"], source_hashes={p.name: sha(p) for p in sources},
                     parent_report_sha256=spec["report_sha256"], parent_checkpoint_sha256=spec["checkpoint_sha256"],
                     train_sha256=spec["full_train_sha256"])
@@ -418,14 +492,17 @@ def run(args, report, start):
     report["resumed_step"] = last["step"]
     print(f"Verified inputs | {len(train)} train | {len(validation)} validation | steps {last['step']} to {plans[-1]['step']}",
           flush=True)
-    required = [lookup[c.id] for part in parts[completed:] for batch in part for c in batch] + validation
-    print("Checking the clip cache and mounted archive before training", flush=True)
-    clips, report["clips_restored"] = pilot.audit_clip_root(args.clips, args.archive, out, required)
+    if "fbank" in spec:
+        clips, frontend = rnnt_fbank.prepare(args, train, validation, report)
+    else:
+        required = [lookup[c.id] for part in parts[completed:] for batch in part for c in batch] + validation
+        print("Checking the clip cache and mounted archive before training", flush=True)
+        clips, report["clips_restored"] = pilot.audit_clip_root(args.clips, args.archive, out, required)
+        frontend = Frontend(clips)
     free = shutil.disk_usage(out).free
     print(f"Free storage after audio preparation {free/2**30:.2f} GiB", flush=True)
     if free < spec["min_free_bytes"]:
         raise OSError("Need 4 GiB after audio preparation. Use a fresh session with private mounted inputs.")
-    frontend = Frontend(clips)
     write(out / "run.json", dict(identity=identity, environment=env, command=sys.argv,
                                  feature_options=frontend.options, clip_root=str(clips)))
     upstream = import_file("full_rnnt_optim", verify(args.icefall / STREAM / "optim.py", policy["upstream_optimizer_sha256"]))
@@ -442,7 +519,7 @@ def run(args, report, start):
               f" | empty {v['empty_normalized_texts']} | distinct {v['distinct_normalized_outputs']}/256", flush=True)
         return v, full.validation_edits(path, v)
 
-    if "previous_best" in report:
+    if "previous_best" in report and report["previous_best"]["step"] != last["step"]:
         best = report["previous_best"]
         saved = load_state(transfer.checkpoint_path(parent, best), prior["identity"])
         if saved["step"] != best["step"] or saved["validation"] != best["validation"]:
@@ -460,10 +537,17 @@ def run(args, report, start):
     drift = [k for k in scores if k != "mean_loss_per_utterance" and scores[k] != last["validation"][k]]
     if drift:
         raise ValueError(f"Validation drift before training: {drift}")
+    if "previous_best" in report and report["previous_best"]["step"] == last["step"]:
+        report["previous_best_reproduced"] = True
     report["resume_evidence"] = dict(step=last["step"], validation_edits=edits, mismatches=drift,
                                     head_optimizer_restored=True, encoder_optimizer_restored=bool(completed or "encoder_step_origin" in spec),
                                     optimizer_cursors={k: dict(epoch=s.epoch, batch=s.batch) for k, (_, s) in opts.items()})
     print("Baseline reproduced | both encoder and RNN-T heads are trainable", flush=True)
+    if "batch_probe" in spec:
+        if completed:
+            report["batch_probe"] = read(args.resume_dir / f"progress-{completed:02}.json")["batch_probe"]
+        else:
+            report["batch_probe"] = batch_probe(recipe, model, frontend, train, lookup, report, deadline)
     write(out / f"progress-{completed:02}.json", report)
     for plan, batches in zip(plans[completed:], parts[completed:], strict=True):
         metrics = train_interval(model, opts, frontend, batches, lookup, plan, report, deadline)
@@ -494,6 +578,8 @@ def run(args, report, start):
 def main():
     global REPORT, BUNDLE
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cache", type=Path)
+    parser.add_argument("--cache-sha256")
     for name in ("rnnt", "train", "archive", "clips", "icefall", "out", "policy", "resume-dir"):
         parser.add_argument("--" + name, type=Path, required=name not in ("train", "resume-dir"))
     parser.add_argument("--authorized", action="store_true")

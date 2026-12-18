@@ -1,0 +1,39 @@
+{
+  "attempt": "epoch3.2wVmLZ",
+  "report_sha256": "72ef0a20b77557ff60973f730abe91ded87635e87fb6f5d3907e4ca7238899a1",
+  "start_step": 37991,
+  "checkpoint_sha256": "e0756f6526877fbec139876a385789d92e4b9d66c54c47688832bbbd7ba29d2e",
+  "ctc_attempt": "resume-full.lMgIBj",
+  "ctc_report_sha256": "d42cc59bd51e9d654adb415094ab18c4494a0d9ee80f9d184470b1aa7e783073",
+  "full_train_sha256": "a310a7fd089f7185e5dc911f86f83aafb5d90647cfe6437689bfa00ac26abd10",
+  "train_clips": 30411,
+  "full_epochs": 1,
+  "sampler_epoch": 9,
+  "head_epoch": 6,
+  "encoder_base_lr": 0.0005,
+  "validation_intervals": 4,
+  "first_check_updates": 500,
+  "session_seconds": 10800,
+  "min_free_bytes": 4294967296,
+  "stop_fraction": 0.5,
+  "encoder_start": 17230,
+  "encoder_epoch": 3,
+  "encoder_step_origin": 4412,
+  "previous_interval": 5,
+  "previous_runner_sha256": "9baded1993dac60bd694d3f11fdcc43c5c04e38abab0acd39f135b69f302347a",
+  "previous_config_sha256": "7463f9036244e773660ca59a016f7c042bbb5ee3b93c27cde939d7e37fb203ff",
+  "best_step": 37991,
+  "best_checkpoint_sha256": "e0756f6526877fbec139876a385789d92e4b9d66c54c47688832bbbd7ba29d2e",
+  "selection": "fewest_word_errors_then_earliest_step",
+  "fbank": {
+    "working_budget_bytes": 19500000000,
+    "check_train_clips": 64
+  },
+  "batch_probe": {
+    "seconds": [
+      16,
+      24
+    ],
+    "train_clips": 192
+  }
+}

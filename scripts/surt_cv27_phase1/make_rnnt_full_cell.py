@@ -58,10 +58,14 @@ def render(epoch=1):
     policy = json.loads(POLICY.read_bytes())
     number = str(21 + epoch)
     mode = f"epoch{epoch}" if continuing else "full"
+    extra = 'TRAIN_INPUT=""  # Optional Notebook 20 recovery or verified train.jsonl.'
+    if continuing:
+        extra = f"# All manifests come from the Notebook {20 + epoch} recovery."
+    if "fbank" in spec:
+        extra += '\nFBANK_INPUT=""  # Optional previous PRIVATE-fbank folder.\nFBANK_SHA256=""  # fbank.ready_sha256 from its report.'
     yield (HEADER.replace("__PROJECT_SHA__", policy["training_project_sha"])
            .replace("__SOURCE_SETTING__", f'RNNT_INPUT=""  # Optional recovery path from Notebook {int(number)-1}.')
-           .replace("__ENCODER_SETTING__", f"# All manifests come from the Notebook {20 + epoch} recovery." if continuing
-                    else 'TRAIN_INPUT=""  # Optional Notebook 20 recovery or verified train.jsonl.')
+           .replace("__ENCODER_SETTING__", extra)
            .replace("__ATTEMPT__", mode).replace("ctc-controls", "rnnt-" + mode)
            .replace("ctc-control.log", "stage.log").replace("CTC control exit", "Staging exit")
            .replace("interrupted CTC", "interrupted RNN-T")
@@ -69,13 +73,25 @@ def render(epoch=1):
            .replace("run settings and section 1.", f"run Notebook {number} sections 2 and 3.")
            .replace('    EPOCH_ONE="$PHASE_HOME/runs/cv27-p1-first-epoch-01"\n', ''))
     locate = EPOCH2 if continuing else LOCATE
-    if epoch == 3:
-        locate = (locate.replace("RNNT_EPOCH1", "RNNT_EPOCH2").replace("Notebook 22", "Notebook 23")
-                  .replace("rnnt-full", "rnnt-epoch2"))
+    if epoch >= 3:
+        locate = (locate.replace("RNNT_EPOCH1", f"RNNT_EPOCH{epoch-1}").replace("Notebook 22", f"Notebook {20+epoch}")
+                  .replace("rnnt-full", f"rnnt-epoch{epoch-1}"))
+    if "fbank" in spec:
+        locate += '''    if [[ -n "$FBANK_INPUT" || -n "$FBANK_SHA256" ]]; then
+        [[ -f "$FBANK_INPUT/ready.json" && "$FBANK_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
+            echo 'Supply both the PRIVATE-fbank directory and its ready SHA-256.' >&2
+            exit 1
+        }
+        args+=(--cache "$FBANK_INPUT" --cache-sha256 "$FBANK_SHA256")
+    fi
+'''
     yield locate.replace("__RUN__", spec["attempt"])
     yield ACTIVATE.replace("Pilot input", "RNN-T input").replace("$PILOT_INPUT", "$RNNT_INPUT")
-    for path in (config, HERE / "pilot_output_audit.py", HERE / "ctc_control.py", HERE / "ctc_continue.py",
-                 HERE / "ctc_full_train.py", HERE / "rnnt_transfer.py", HERE / "rnnt_full_train.py"):
+    paths = [config, HERE / "pilot_output_audit.py", HERE / "ctc_control.py", HERE / "ctc_continue.py",
+             HERE / "ctc_full_train.py", HERE / "rnnt_transfer.py", HERE / "rnnt_full_train.py"]
+    if "fbank" in spec:
+        paths.append(HERE / "rnnt_fbank.py")
+    for path in paths:
         body = path.read_bytes()
         digest = hashlib.sha256(body).hexdigest()
         if not body.endswith(b"\n") or b"CV27_END_SOURCE" in body:
@@ -95,8 +111,9 @@ if __name__ == "__main__":
     epochs = parser.add_mutually_exclusive_group()
     epochs.add_argument("--epoch2", action="store_true")
     epochs.add_argument("--epoch3", action="store_true")
+    epochs.add_argument("--epoch4", action="store_true")
     args = parser.parse_args()
-    epoch = 3 if args.epoch3 else 2 if args.epoch2 else 1
+    epoch = 4 if args.epoch4 else 3 if args.epoch3 else 2 if args.epoch2 else 1
     mode = f"epoch{epoch}" if epoch > 1 else "full"
     stage = "".join(render(epoch))
     monitor = (HERE / "notebook_progress.py").read_text(encoding="ascii")
