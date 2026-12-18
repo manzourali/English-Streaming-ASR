@@ -54,7 +54,8 @@ def run_with_progress(launch_file):
                     elif line.startswith(("Verified inputs", "Verifying ", "Checking the clip cache", "Restoring ",
                                           "Free storage", "Validating step", "Baseline reproduced", "Step ",
                                           "Strict reload", "Exporting ", "Output collapse", "Stopped after",
-                                          "Status ", "Private recovery", "Share only", "Fbank |", "Batch probe |")):
+                                          "Status ", "Private recovery", "Share only", "Fbank |", "Batch probe |",
+                                          "Batch plan |")):
                         if line.startswith("Step "):
                             metrics = line
                         status = line

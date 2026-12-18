@@ -302,6 +302,7 @@ def batch_probe(recipe, model, frontend, train, lookup, report, deadline):
 
 def train_interval(model, opts, frontend, batches, lookup, plan, report, deadline):
     spec = report["policy"]
+    limit = spec.get("max_batch_seconds", report["parent_policy"]["max_batch_seconds"])
     model.train()
     fix_random_seed(plan["seed"])
     totals, peak, seen = Counter(), 0., 0
@@ -310,7 +311,7 @@ def train_interval(model, opts, frontend, batches, lookup, plan, report, deadlin
     for batch in batches:
         ctc.check_time(deadline)
         records = [lookup[c.id] for c in batch]
-        if sum(r["duration_seconds"] for r in records) > report["parent_policy"]["max_batch_seconds"] + 1e-6:
+        if sum(r["duration_seconds"] for r in records) > limit + 1e-6:
             raise ValueError("Batch exceeds the duration budget")
         x, lens = frontend.batch(records)
         if any(len(r["labels"]) > n for r, n in zip(records, (((lens-7)//2+1)//2).tolist(), strict=True)):
@@ -355,7 +356,9 @@ def train_interval(model, opts, frontend, batches, lookup, plan, report, deadlin
         raise ValueError("Training interval did not cover its planned records")
     check_cursor(opts["head"], step, spec["head_epoch"])
     check_cursor(opts["encoder"], encoder_updates(step, spec), spec.get("encoder_epoch", 0))
-    return dict(train_loss_per_clip={k: v/seen for k, v in totals.items()}, first_update=proof,
+    seconds = time.monotonic() - started
+    return dict(train_seconds=seconds, train_clips_per_second=seen/seconds,
+                train_loss_per_clip={k: v/seen for k, v in totals.items()}, first_update=proof,
                 peak_gradient_norm=peak, lr={k: opt.param_groups[0]["lr"] for k, (opt, _) in opts.items()})
 
 
@@ -459,8 +462,14 @@ def run(args, report, start):
     recipe = Recipe(args.icefall)
     parent, prior, receipt, train, lookup, validation = inputs(args, spec, env, sp)
     policy = prior.get("parent_policy", prior["policy"])
+    cache_pin = spec.get("fbank", {}).get("ready_sha256")
+    if cache_pin:
+        if (args.cache is None or cache_pin != prior["fbank"]["ready_sha256"]
+                or args.cache_sha256 != cache_pin):
+            raise ValueError("Mount the reviewed epoch 4 PRIVATE-fbank folder and use its pinned digest")
+    limit = spec.get("max_batch_seconds", policy["max_batch_seconds"])
     spec["encoder_start"] = prior["identity"]["ctc_step"]
-    plans, parts = schedule(train, policy, spec)
+    plans, parts = schedule(train, dict(policy, max_batch_seconds=limit), spec)
     sources = [args.policy, Path(__file__), Path(full.__file__), Path(full.continuation.__file__),
                Path(ctc.__file__), Path(pilot.__file__), Path(transfer.__file__)]
     if "fbank" in spec:
@@ -482,9 +491,11 @@ def run(args, report, start):
         report["previous_best"] = dict(interval=0, step=previous_best["step"],
                                        validation=previous_best["validation"], checkpoint=previous_best["checkpoint"])
         sizes = Counter(len(batch) for part in parts for batch in part)
-        report["planned_batches"] = dict(count=sum(sizes.values()), max_batch_seconds=policy["max_batch_seconds"],
+        report["planned_batches"] = dict(count=sum(sizes.values()), max_batch_seconds=limit,
                                           clips_per_batch={str(k): sizes[k] for k in sorted(sizes)},
                                           mean_clips=len(train)/sum(sizes.values()))
+        print(f"Batch plan | {limit}s limit | {sum(sizes.values())} updates | {len(train)/sum(sizes.values()):.2f} clips per batch",
+              flush=True)
     if args.resume_dir:
         resume(args.resume_dir, out, report)
     last = report["history"][-1]
@@ -581,12 +592,15 @@ def main():
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--cache-sha256")
     for name in ("rnnt", "train", "archive", "clips", "icefall", "out", "policy", "resume-dir"):
-        parser.add_argument("--" + name, type=Path, required=name not in ("train", "resume-dir"))
+        parser.add_argument("--" + name, type=Path, required=name not in ("train", "resume-dir", "archive"))
     parser.add_argument("--authorized", action="store_true")
     args = parser.parse_args()
     if not args.authorized or not Path("/kaggle/input").is_dir():
         parser.error("Use the authorized private Kaggle cell only")
-    epoch = read(args.policy).get("encoder_epoch", 0) + 1
+    spec = read(args.policy)
+    if not spec.get("fbank", {}).get("ready_sha256") and args.archive is None:
+        parser.error("--archive is required without a pinned feature cache")
+    epoch = spec.get("encoder_epoch", 0) + 1
     if epoch > 1:
         REPORT, BUNDLE = f"rnnt-epoch{epoch}.json", f"PRIVATE-rnnt-epoch{epoch}-recovery.tar.gz"
     report = dict(scope="cv27_single_talker_rnnt_full_train", attempt=args.out.name, test_scored=False,

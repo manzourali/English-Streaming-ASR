@@ -28,9 +28,22 @@ EPOCH2 = r'''    RNNT_INPUT="${RNNT_INPUT:-${RNNT_EPOCH1:-$PHASE_HOME/rnnt-full/
     if [[ -n "$RESUME_DIR" ]]; then args+=(--resume-dir "$RESUME_DIR"); fi
 '''
 
+CACHED = r'''    RNNT_INPUT="${RNNT_INPUT:-${RNNT_EPOCH4:-$PHASE_HOME/rnnt-epoch4/__RUN__/PRIVATE-rnnt-epoch4-recovery.tar.gz}}"
+    BASE_DIR="$RNNT_INPUT"
+    if [[ -f "$BASE_DIR" ]]; then BASE_DIR="$(dirname "$BASE_DIR")"; fi
+    FBANK_INPUT="${FBANK_INPUT:-${RNNT_FBANK:-$BASE_DIR/PRIVATE-fbank}}"
+    if [[ ! -e "$RNNT_INPUT" || ! -f "$FBANK_INPUT/ready.json" || ! -f "$FBANK_INPUT/index.json" || ! -f "$FBANK_INPUT/features.f32" ]]; then
+        echo 'Attach the private Notebook 25 version with the epoch 4 recovery and complete PRIVATE-fbank folder.' >&2
+        exit 1
+    fi
+    args=(--cache "$FBANK_INPUT" --cache-sha256 "__CACHE_SHA__")
+    if [[ -n "$RESUME_DIR" ]]; then args+=(--resume-dir "$RESUME_DIR"); fi
+    printf 'Pinned Fbank input %s\n' "$FBANK_INPUT"
+'''
+
 FOOTER = r'''    python - "$OUT" "$PROJECT" "$PHASE_VENV/bin/python" --policy "$OUT/__CONFIG__" \
         --rnnt "$RNNT_INPUT" __TRAIN__--icefall "$PHASE_HOME/icefall" \
-        --clips "$CLIPS" --archive "$ARCHIVE" --out "$OUT" "${args[@]}" --authorized <<'LAUNCH'
+        --clips "$CLIPS" __ARCHIVE__--out "$OUT" "${args[@]}" --authorized <<'LAUNCH'
 import json
 import os
 from pathlib import Path
@@ -61,7 +74,10 @@ def render(epoch=1):
     extra = 'TRAIN_INPUT=""  # Optional Notebook 20 recovery or verified train.jsonl.'
     if continuing:
         extra = f"# All manifests come from the Notebook {20 + epoch} recovery."
-    if "fbank" in spec:
+    cache_pin = spec.get("fbank", {}).get("ready_sha256")
+    if cache_pin:
+        extra += '\nFBANK_INPUT=""  # Optional path to the verified PRIVATE-fbank directory.'
+    elif "fbank" in spec:
         extra += '\nFBANK_INPUT=""  # Optional previous PRIVATE-fbank folder.\nFBANK_SHA256=""  # fbank.ready_sha256 from its report.'
     yield (HEADER.replace("__PROJECT_SHA__", policy["training_project_sha"])
            .replace("__SOURCE_SETTING__", f'RNNT_INPUT=""  # Optional recovery path from Notebook {int(number)-1}.')
@@ -76,7 +92,9 @@ def render(epoch=1):
     if epoch >= 3:
         locate = (locate.replace("RNNT_EPOCH1", f"RNNT_EPOCH{epoch-1}").replace("Notebook 22", f"Notebook {20+epoch}")
                   .replace("rnnt-full", f"rnnt-epoch{epoch-1}"))
-    if "fbank" in spec:
+    if cache_pin:
+        locate = CACHED.replace("__CACHE_SHA__", cache_pin)
+    elif "fbank" in spec:
         locate += '''    if [[ -n "$FBANK_INPUT" || -n "$FBANK_SHA256" ]]; then
         [[ -f "$FBANK_INPUT/ready.json" && "$FBANK_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
             echo 'Supply both the PRIVATE-fbank directory and its ready SHA-256.' >&2
@@ -101,6 +119,7 @@ def render(epoch=1):
     printf '%s  %s\\n' '{digest}' "$OUT/{path.name}" | sha256sum --check
 """
     yield (FOOTER.replace("__CONFIG__", config.name).replace("__MODE__", mode)
+           .replace("__ARCHIVE__", "" if cache_pin else '--archive "$ARCHIVE" ')
            .replace("__TRAIN__", "" if continuing else '--train "$TRAIN_INPUT" ')
            .replace("__LOG__", f"rnnt-{mode}.log" if continuing else "rnnt-full-train.log"))
 
@@ -112,8 +131,9 @@ if __name__ == "__main__":
     epochs.add_argument("--epoch2", action="store_true")
     epochs.add_argument("--epoch3", action="store_true")
     epochs.add_argument("--epoch4", action="store_true")
+    epochs.add_argument("--epoch5", action="store_true")
     args = parser.parse_args()
-    epoch = 4 if args.epoch4 else 3 if args.epoch3 else 2 if args.epoch2 else 1
+    epoch = next((i for i in range(2, 6) if getattr(args, f"epoch{i}")), 1)
     mode = f"epoch{epoch}" if epoch > 1 else "full"
     stage = "".join(render(epoch))
     monitor = (HERE / "notebook_progress.py").read_text(encoding="ascii")
