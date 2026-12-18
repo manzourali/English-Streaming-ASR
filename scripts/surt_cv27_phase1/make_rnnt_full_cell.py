@@ -51,15 +51,16 @@ LAUNCH
 '''
 
 
-def render(epoch2=False):
-    config = POLICY.with_name("rnnt_epoch2.json") if epoch2 else SPEC
+def render(epoch=1):
+    continuing = epoch > 1
+    config = POLICY.with_name(f"rnnt_epoch{epoch}.json") if continuing else SPEC
     spec = json.loads(config.read_bytes())
     policy = json.loads(POLICY.read_bytes())
-    number = "23" if epoch2 else "22"
-    mode = "epoch2" if epoch2 else "full"
+    number = str(21 + epoch)
+    mode = f"epoch{epoch}" if continuing else "full"
     yield (HEADER.replace("__PROJECT_SHA__", policy["training_project_sha"])
            .replace("__SOURCE_SETTING__", f'RNNT_INPUT=""  # Optional recovery path from Notebook {int(number)-1}.')
-           .replace("__ENCODER_SETTING__", "# All manifests come from the Notebook 22 recovery." if epoch2
+           .replace("__ENCODER_SETTING__", f"# All manifests come from the Notebook {20 + epoch} recovery." if continuing
                     else 'TRAIN_INPUT=""  # Optional Notebook 20 recovery or verified train.jsonl.')
            .replace("__ATTEMPT__", mode).replace("ctc-controls", "rnnt-" + mode)
            .replace("ctc-control.log", "stage.log").replace("CTC control exit", "Staging exit")
@@ -67,7 +68,11 @@ def render(epoch2=False):
            .replace("the archive locator, notebook 18 settings and section 1", f"Notebook {number} sections 1 through 3")
            .replace("run settings and section 1.", f"run Notebook {number} sections 2 and 3.")
            .replace('    EPOCH_ONE="$PHASE_HOME/runs/cv27-p1-first-epoch-01"\n', ''))
-    yield (EPOCH2 if epoch2 else LOCATE).replace("__RUN__", spec["attempt"])
+    locate = EPOCH2 if continuing else LOCATE
+    if epoch == 3:
+        locate = (locate.replace("RNNT_EPOCH1", "RNNT_EPOCH2").replace("Notebook 22", "Notebook 23")
+                  .replace("rnnt-full", "rnnt-epoch2"))
+    yield locate.replace("__RUN__", spec["attempt"])
     yield ACTIVATE.replace("Pilot input", "RNN-T input").replace("$PILOT_INPUT", "$RNNT_INPUT")
     for path in (config, HERE / "pilot_output_audit.py", HERE / "ctc_control.py", HERE / "ctc_continue.py",
                  HERE / "ctc_full_train.py", HERE / "rnnt_transfer.py", HERE / "rnnt_full_train.py"):
@@ -80,21 +85,24 @@ def render(epoch2=False):
     printf '%s  %s\\n' '{digest}' "$OUT/{path.name}" | sha256sum --check
 """
     yield (FOOTER.replace("__CONFIG__", config.name).replace("__MODE__", mode)
-           .replace("__TRAIN__", "" if epoch2 else '--train "$TRAIN_INPUT" ')
-           .replace("__LOG__", "rnnt-epoch2.log" if epoch2 else "rnnt-full-train.log"))
+           .replace("__TRAIN__", "" if continuing else '--train "$TRAIN_INPUT" ')
+           .replace("__LOG__", f"rnnt-{mode}.log" if continuing else "rnnt-full-train.log"))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sync-notebook", action="store_true")
-    parser.add_argument("--epoch2", action="store_true")
+    epochs = parser.add_mutually_exclusive_group()
+    epochs.add_argument("--epoch2", action="store_true")
+    epochs.add_argument("--epoch3", action="store_true")
     args = parser.parse_args()
-    mode = "epoch2" if args.epoch2 else "full"
-    stage = "".join(render(args.epoch2))
+    epoch = 3 if args.epoch3 else 2 if args.epoch2 else 1
+    mode = f"epoch{epoch}" if epoch > 1 else "full"
+    stage = "".join(render(epoch))
     monitor = (HERE / "notebook_progress.py").read_text(encoding="ascii")
     monitor += f'\nTRAINING_OUTPUT = run_with_progress(Path("/tmp/surt-cv27-{mode}-launch.json"))\n'
     if args.sync_notebook:
-        path = NOTEBOOK.with_name("23_persian_surt_cv27_rnnt_epoch2_kaggle.ipynb") if args.epoch2 else NOTEBOOK
+        path = NOTEBOOK.with_name(f"{21+epoch}_persian_surt_cv27_rnnt_{mode}_kaggle.ipynb")
         notebook = json.loads(path.read_bytes())
         for label, body in (("stage", stage), ("train", monitor)):
             cell, = [c for c in notebook["cells"] if c.get("id") == label]

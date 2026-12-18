@@ -61,12 +61,30 @@ def recover(source, files):
         raise ValueError(f"Wrong saved output. Missing {sorted(pending)} in {source}")
 
 
+def parent_report(spec):
+    epoch = spec.get("encoder_epoch", 0)
+    if not epoch:
+        return transfer.REPORT
+    return "rnnt-full-train.json" if epoch == 1 else f"rnnt-epoch{epoch}.json"
+
+
+def word_rank(entry):
+    return entry["validation"]["word_errors"], entry["step"]
+
+
+def selected(report, history):
+    # A previous winner may precede the checkpoint that completed the pass.
+    if "previous_best" in report:
+        return min([report["previous_best"], *history], key=word_rank)
+    return min(history, key=ctc.rank)
+
+
 def inputs(args, spec, env, sp):
     parent = args.out / "PRIVATE-parent"
     frozen = parent / "freeze"
     # The report hash establishes the original tokenizer, manifests and source hashes.
     continuing = "encoder_step_origin" in spec
-    parent_name = "rnnt-full-train.json" if continuing else transfer.REPORT
+    parent_name = parent_report(spec)
     report_path = parent / parent_name
     print(f"Verifying {parent_name} and the step {spec['start_step']} checkpoint", flush=True)
     recover(args.rnnt, {parent_name: (report_path, spec["report_sha256"], 2)})
@@ -75,19 +93,20 @@ def inputs(args, spec, env, sp):
     policy = prior["parent_policy"] if continuing else prior["policy"]
     if continuing:
         old = prior["policy"]
+        previous_config = "rnnt_full_train.json" if spec["encoder_epoch"] == 1 else f"rnnt_epoch{spec['encoder_epoch']}.json"
         if (not prior["full_epoch_complete"] or prior["collapse_guard"] or prior["selected_parent"]
                 or prior["full_train_clips"] != spec["train_clips"] or prior["durable_step"] != spec["start_step"]
                 or pins["train_sha256"] != spec["full_train_sha256"] or entry["interval"] != spec["previous_interval"]
-                or old["start_step"] != spec["encoder_step_origin"] or old["head_epoch"] + 1 != spec["head_epoch"]
+                or old.get("encoder_step_origin", old["start_step"]) != spec["encoder_step_origin"] or old["head_epoch"] + 1 != spec["head_epoch"]
                 or old["sampler_epoch"] + 1 != spec["sampler_epoch"] or old["encoder_base_lr"] != spec["encoder_base_lr"]
-                or old["encoder_start"] != spec["encoder_start"] or spec["encoder_epoch"] != 1
+                or old["encoder_start"] != spec["encoder_start"] or old.get("encoder_epoch", 0) + 1 != spec["encoder_epoch"]
                 or pins["source_hashes"]["rnnt_full_train.py"] != spec["previous_runner_sha256"]
-                or pins["source_hashes"]["rnnt_full_train.json"] != spec["previous_config_sha256"]):
-            raise ValueError("Expected the complete first joint epoch with the reviewed optimizer state")
+                or pins["source_hashes"][previous_config] != spec["previous_config_sha256"]):
+            raise ValueError("Expected the complete previous joint epoch with the reviewed optimizer state")
     elif not prior["ctc_counts_reproduced"]:
         raise ValueError("Transfer did not reproduce its CTC baseline")
     if (prior["status"] != "complete" or prior["test_scored"]
-            or prior["attempt"] != spec["attempt"] or prior["selected_step"] != spec["start_step"]
+            or prior["attempt"] != spec["attempt"] or prior["selected_step"] != spec.get("best_step", spec["start_step"])
             or entry["step"] != spec["start_step"] or entry["checkpoint"]["sha256"] != spec["checkpoint_sha256"]
             or pins["ctc_report_sha256"] != spec["ctc_report_sha256"] or pins["project_sha"] != head(ROOT)
             or pins["icefall_sha"] != CFG["icefall_revision"] or pins["seed"] != CFG["seed"]
@@ -104,6 +123,14 @@ def inputs(args, spec, env, sp):
         "parent/freeze/validation.jsonl": (frozen / "validation.jsonl", pins["validation_sha256"], 8),
         "parent/" + pilot.TRAIN_MANIFEST: (parent / pilot.TRAIN_MANIFEST, pins["train_subset_sha256"], 64),
     }
+    if "best_step" in spec:
+        best = min(prior["history"], key=word_rank)
+        if (best["step"] != spec["best_step"] or best["checkpoint"]["sha256"] != spec["best_checkpoint_sha256"]
+                or not best["checkpoint"]["strict_model_reload"] or not entry["checkpoint"]["strict_model_reload"]
+                or spec["selection"] != "fewest_word_errors_then_earliest_step"):
+            raise ValueError("The previous WER winner or final checkpoint requires review")
+        name = f"PRIVATE-rnnt-{best['step']:06}.pt"
+        members[name] = (parent / name, spec["best_checkpoint_sha256"], 512)
     target = frozen / "train.jsonl"
     if continuing:
         members["parent/freeze/train.jsonl"] = (target, spec["full_train_sha256"], 128)
@@ -289,7 +316,7 @@ def resume(folder, out, report):
             or any(any(e[k] != v for k, v in p.items())
                    for e, p in zip(history[1:], report["plan"][:n], strict=True))):
         raise ValueError("Resume receipt does not match this run or requires review")
-    for e in (min(history, key=ctc.rank), history[-1]):
+    for e in (selected(report, history), history[-1]):
         if not e["interval"]:
             continue
         path = transfer.checkpoint_path(folder, e)
@@ -301,7 +328,7 @@ def resume(folder, out, report):
 
 def finish(args, recipe, report, prior, parent, sources):
     out = args.out
-    best, last = min(report["history"], key=ctc.rank), report["history"][-1]
+    best, last = selected(report, report["history"]), report["history"][-1]
     path = transfer.checkpoint_path(out if best["interval"] else parent, best)
     state = load_state(path, report["identity"] if best["interval"] else prior["identity"])
     if state["step"] != best["step"] or state["validation"] != best["validation"]:
@@ -325,6 +352,10 @@ def finish(args, recipe, report, prior, parent, sources):
     report[f"improvement_vs_{report['history'][0]['step']}"] = {
         label: {k + "_reduction": report["history"][0]["validation"][k] - e["validation"][k]
                 for k in ("word_errors", "character_errors")} for label, e in (("selected", best), ("last", last))}
+    if "previous_best" in report:
+        prior_best = report["previous_best"]
+        report["word_errors_below_prior_best"] = prior_best["validation"]["word_errors"] - best["validation"]["word_errors"]
+        report["best_new_step"] = min(report["history"][1:], key=word_rank)["step"]
     report["status"] = "review_required" if report["collapse_guard"] else "complete"
     write(out / REPORT, report)
     files = {f.name: f for f in (path, target, transfer.checkpoint_path(out, last), out / REPORT,
@@ -332,7 +363,7 @@ def finish(args, recipe, report, prior, parent, sources):
                                 out / f"progress-{last['interval']:02}.json")}
     files.update({"source/" + p.name: p for p in sources})
     files.update({"tokenizer/" + name: FA / name for name in ("bpe.model", "tokens.txt")})
-    parent_name = "rnnt-full-train.json" if "encoder_step_origin" in report["policy"] else transfer.REPORT
+    parent_name = parent_report(report["policy"])
     for name in (parent_name, pilot.TRAIN_MANIFEST, "freeze/validation.jsonl", "freeze/frozen.json",
                  "freeze/train.jsonl"):
         files["parent/" + name] = parent / name
@@ -372,6 +403,14 @@ def run(args, report, start):
                             limitations=prior["data"]["limitations"]), quality_gate=receipt["quality_gate"],
                   history=[first], plan=plans, optimizer_steps=spec["start_step"], durable_step=spec["start_step"],
                   full_train_clips=0, resume_attempt=None, collapse_guard=False, full_epoch_complete=False)
+    if "best_step" in spec:
+        previous_best = min(prior["history"], key=word_rank)
+        report["previous_best"] = dict(interval=0, step=previous_best["step"],
+                                       validation=previous_best["validation"], checkpoint=previous_best["checkpoint"])
+        sizes = Counter(len(batch) for part in parts for batch in part)
+        report["planned_batches"] = dict(count=sum(sizes.values()), max_batch_seconds=policy["max_batch_seconds"],
+                                          clips_per_batch={str(k): sizes[k] for k in sorted(sizes)},
+                                          mean_clips=len(train)/sum(sizes.values()))
     if args.resume_dir:
         resume(args.resume_dir, out, report)
     last = report["history"][-1]
@@ -394,8 +433,6 @@ def run(args, report, start):
     opts = optimizers(model, upstream, policy, spec)
     compute = time.monotonic()
     deadline = compute + spec["session_seconds"]
-    restore(model, opts, transfer.checkpoint_path(out if completed else parent, last),
-            identity if completed else prior["identity"], last, spec)
 
     def evaluate(step):
         print(f"Validating step {step} on {len(validation)} held-out clips", flush=True)
@@ -405,6 +442,20 @@ def run(args, report, start):
               f" | empty {v['empty_normalized_texts']} | distinct {v['distinct_normalized_outputs']}/256", flush=True)
         return v, full.validation_edits(path, v)
 
+    if "previous_best" in report:
+        best = report["previous_best"]
+        saved = load_state(transfer.checkpoint_path(parent, best), prior["identity"])
+        if saved["step"] != best["step"] or saved["validation"] != best["validation"]:
+            raise ValueError("Prior WER winner does not match the reviewed receipt")
+        strict(model, saved["model"])
+        del saved
+        set_counts(model, best["step"], spec)
+        measured, _ = evaluate(best["step"])
+        if any(measured[k] != best["validation"][k] for k in measured if k != "mean_loss_per_utterance"):
+            raise ValueError("Previous best validation did not reproduce")
+        report["previous_best_reproduced"] = True
+    restore(model, opts, transfer.checkpoint_path(out if completed else parent, last),
+            identity if completed else prior["identity"], last, spec)
     scores, edits = evaluate(last["step"])
     drift = [k for k in scores if k != "mean_loss_per_utterance" and scores[k] != last["validation"][k]]
     if drift:
@@ -449,8 +500,9 @@ def main():
     args = parser.parse_args()
     if not args.authorized or not Path("/kaggle/input").is_dir():
         parser.error("Use the authorized private Kaggle cell only")
-    if "encoder_step_origin" in read(args.policy):
-        REPORT, BUNDLE = "rnnt-epoch2.json", "PRIVATE-rnnt-epoch2-recovery.tar.gz"
+    epoch = read(args.policy).get("encoder_epoch", 0) + 1
+    if epoch > 1:
+        REPORT, BUNDLE = f"rnnt-epoch{epoch}.json", f"PRIVATE-rnnt-epoch{epoch}-recovery.tar.gz"
     report = dict(scope="cv27_single_talker_rnnt_full_train", attempt=args.out.name, test_scored=False,
                   status="running", quality_gate="OPEN")
     start = time.monotonic()
