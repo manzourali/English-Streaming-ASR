@@ -28,12 +28,12 @@ EPOCH2 = r'''    RNNT_INPUT="${RNNT_INPUT:-${RNNT_EPOCH1:-$PHASE_HOME/rnnt-full/
     if [[ -n "$RESUME_DIR" ]]; then args+=(--resume-dir "$RESUME_DIR"); fi
 '''
 
-CACHED = r'''    RNNT_INPUT="${RNNT_INPUT:-${RNNT_EPOCH4:-$PHASE_HOME/rnnt-epoch4/__RUN__/PRIVATE-rnnt-epoch4-recovery.tar.gz}}"
+CACHED = r'''    RNNT_INPUT="${RNNT_INPUT:-${RNNT_EPOCH__PARENT__:-$PHASE_HOME/rnnt-epoch__PARENT__/__RUN__/PRIVATE-rnnt-epoch__PARENT__-recovery.tar.gz}}"
     BASE_DIR="$RNNT_INPUT"
     if [[ -f "$BASE_DIR" ]]; then BASE_DIR="$(dirname "$BASE_DIR")"; fi
-    FBANK_INPUT="${FBANK_INPUT:-${RNNT_FBANK:-$BASE_DIR/PRIVATE-fbank}}"
+    FBANK_INPUT="${FBANK_INPUT:-${RNNT_FBANK:-__CACHE_ROOT__/PRIVATE-fbank}}"
     if [[ ! -e "$RNNT_INPUT" || ! -f "$FBANK_INPUT/ready.json" || ! -f "$FBANK_INPUT/index.json" || ! -f "$FBANK_INPUT/features.f32" ]]; then
-        echo 'Attach the private Notebook 25 version with the epoch 4 recovery and complete PRIVATE-fbank folder.' >&2
+        echo 'Attach the epoch __PARENT__ recovery and the complete PRIVATE-fbank folder from Notebook 25.' >&2
         exit 1
     fi
     args=(--cache "$FBANK_INPUT" --cache-sha256 "__CACHE_SHA__")
@@ -93,7 +93,11 @@ def render(epoch=1):
         locate = (locate.replace("RNNT_EPOCH1", f"RNNT_EPOCH{epoch-1}").replace("Notebook 22", f"Notebook {20+epoch}")
                   .replace("rnnt-full", f"rnnt-epoch{epoch-1}"))
     if cache_pin:
-        locate = CACHED.replace("__CACHE_SHA__", cache_pin)
+        cache_root = "$BASE_DIR"
+        if "source_attempt" in spec["fbank"]:
+            cache_root = "$PHASE_HOME/rnnt-epoch4/" + spec["fbank"]["source_attempt"]
+        locate = (CACHED.replace("__CACHE_SHA__", cache_pin).replace("__PARENT__", str(epoch-1))
+                  .replace("__CACHE_ROOT__", cache_root))
     elif "fbank" in spec:
         locate += '''    if [[ -n "$FBANK_INPUT" || -n "$FBANK_SHA256" ]]; then
         [[ -f "$FBANK_INPUT/ready.json" && "$FBANK_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
@@ -128,12 +132,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sync-notebook", action="store_true")
     epochs = parser.add_mutually_exclusive_group()
-    epochs.add_argument("--epoch2", action="store_true")
-    epochs.add_argument("--epoch3", action="store_true")
-    epochs.add_argument("--epoch4", action="store_true")
-    epochs.add_argument("--epoch5", action="store_true")
+    for i in range(2, 7):
+        epochs.add_argument(f"--epoch{i}", dest="epoch", action="store_const", const=i)
     args = parser.parse_args()
-    epoch = next((i for i in range(2, 6) if getattr(args, f"epoch{i}")), 1)
+    epoch = args.epoch or 1
     mode = f"epoch{epoch}" if epoch > 1 else "full"
     stage = "".join(render(epoch))
     monitor = (HERE / "notebook_progress.py").read_text(encoding="ascii")
