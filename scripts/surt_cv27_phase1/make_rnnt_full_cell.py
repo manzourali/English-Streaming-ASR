@@ -19,28 +19,57 @@ LOCATE = r'''    RNNT_INPUT="${RNNT_INPUT:-${RNNT_PARENT:-$PHASE_HOME/rnnt-trans
     args=()
     if [[ -n "$RESUME_DIR" ]]; then args+=(--resume-dir "$RESUME_DIR"); fi
 '''
-FOOTER = r'''    python -u "$OUT/rnnt_full_train.py" --policy "$OUT/rnnt_full_train.json" \
-        --rnnt "$RNNT_INPUT" --train "$TRAIN_INPUT" --icefall "$PHASE_HOME/icefall" \
-        --clips "$CLIPS" --archive "$ARCHIVE" --out "$OUT" "${args[@]}" --authorized
+EPOCH2 = r'''    RNNT_INPUT="${RNNT_INPUT:-${RNNT_EPOCH1:-$PHASE_HOME/rnnt-full/__RUN__/PRIVATE-rnnt-full-recovery.tar.gz}}"
+    if [[ ! -e "$RNNT_INPUT" || ! -f "$ARCHIVE" ]]; then
+        echo 'Attach the Notebook 22 recovery from __RUN__ and cv27-download.' >&2
+        exit 1
+    fi
+    args=()
+    if [[ -n "$RESUME_DIR" ]]; then args+=(--resume-dir "$RESUME_DIR"); fi
+'''
+
+FOOTER = r'''    python - "$OUT" "$PROJECT" "$PHASE_VENV/bin/python" --policy "$OUT/__CONFIG__" \
+        --rnnt "$RNNT_INPUT" __TRAIN__--icefall "$PHASE_HOME/icefall" \
+        --clips "$CLIPS" --archive "$ARCHIVE" --out "$OUT" "${args[@]}" --authorized <<'LAUNCH'
+import json
+import os
+from pathlib import Path
+import sys
+out = Path(sys.argv[1])
+keys = ("PATH", "PYTHONPATH", "LD_LIBRARY_PATH", "VIRTUAL_ENV", "CUDA_VISIBLE_DEVICES",
+        "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE", "NVIDIA_LIB_DIRS")
+job = dict(out=str(out), project=sys.argv[2], log="__LOG__",
+           argv=[sys.argv[3], "-u", str(out / "rnnt_full_train.py"), *sys.argv[4:]],
+           environment={k: os.environ[k] for k in keys if k in os.environ})
+pointer = Path("/tmp/surt-cv27-__MODE__-launch.json")
+tmp = pointer.with_suffix("." + out.name)
+tmp.write_text(json.dumps(job))
+tmp.replace(pointer)
+print("Ready to train in", out)
+LAUNCH
 } 2>&1 | tee "$CELL_LOG"
 '''
 
 
-def render():
-    spec = json.loads(SPEC.read_bytes())
+def render(epoch2=False):
+    config = POLICY.with_name("rnnt_epoch2.json") if epoch2 else SPEC
+    spec = json.loads(config.read_bytes())
     policy = json.loads(POLICY.read_bytes())
+    number = "23" if epoch2 else "22"
+    mode = "epoch2" if epoch2 else "full"
     yield (HEADER.replace("__PROJECT_SHA__", policy["training_project_sha"])
-           .replace("__SOURCE_SETTING__", 'RNNT_INPUT=""  # Optional absolute path to the Notebook 21 recovery.')
-           .replace("__ENCODER_SETTING__", 'TRAIN_INPUT=""  # Optional Notebook 20 recovery or verified train.jsonl.')
-           .replace("__ATTEMPT__", "full").replace("ctc-controls", "rnnt-full")
-           .replace("ctc-control.log", "rnnt-full-train.log").replace("CTC control exit", "Full RNN-T exit")
-           .replace("interrupted CTC", "interrupted full RNN-T")
-           .replace("the archive locator, notebook 18 settings and section 1", "Notebook 22 sections 1 through 3")
-           .replace("run settings and section 1.", "run Notebook 22 sections 2 and 3.")
+           .replace("__SOURCE_SETTING__", f'RNNT_INPUT=""  # Optional recovery path from Notebook {int(number)-1}.')
+           .replace("__ENCODER_SETTING__", "# All manifests come from the Notebook 22 recovery." if epoch2
+                    else 'TRAIN_INPUT=""  # Optional Notebook 20 recovery or verified train.jsonl.')
+           .replace("__ATTEMPT__", mode).replace("ctc-controls", "rnnt-" + mode)
+           .replace("ctc-control.log", "stage.log").replace("CTC control exit", "Staging exit")
+           .replace("interrupted CTC", "interrupted RNN-T")
+           .replace("the archive locator, notebook 18 settings and section 1", f"Notebook {number} sections 1 through 3")
+           .replace("run settings and section 1.", f"run Notebook {number} sections 2 and 3.")
            .replace('    EPOCH_ONE="$PHASE_HOME/runs/cv27-p1-first-epoch-01"\n', ''))
-    yield LOCATE.replace("__RUN__", spec["attempt"])
+    yield (EPOCH2 if epoch2 else LOCATE).replace("__RUN__", spec["attempt"])
     yield ACTIVATE.replace("Pilot input", "RNN-T input").replace("$PILOT_INPUT", "$RNNT_INPUT")
-    for path in (SPEC, HERE / "pilot_output_audit.py", HERE / "ctc_control.py", HERE / "ctc_continue.py",
+    for path in (config, HERE / "pilot_output_audit.py", HERE / "ctc_control.py", HERE / "ctc_continue.py",
                  HERE / "ctc_full_train.py", HERE / "rnnt_transfer.py", HERE / "rnnt_full_train.py"):
         body = path.read_bytes()
         digest = hashlib.sha256(body).hexdigest()
@@ -50,17 +79,30 @@ def render():
 {body.decode('ascii')}CV27_END_SOURCE
     printf '%s  %s\\n' '{digest}' "$OUT/{path.name}" | sha256sum --check
 """
-    yield FOOTER
+    yield (FOOTER.replace("__CONFIG__", config.name).replace("__MODE__", mode)
+           .replace("__TRAIN__", "" if epoch2 else '--train "$TRAIN_INPUT" ')
+           .replace("__LOG__", "rnnt-epoch2.log" if epoch2 else "rnnt-full-train.log"))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sync-notebook", action="store_true")
+    parser.add_argument("--epoch2", action="store_true")
     args = parser.parse_args()
-    cell = "".join(render())
+    mode = "epoch2" if args.epoch2 else "full"
+    stage = "".join(render(args.epoch2))
+    monitor = (HERE / "notebook_progress.py").read_text(encoding="ascii")
+    monitor += f'\nTRAINING_OUTPUT = run_with_progress(Path("/tmp/surt-cv27-{mode}-launch.json"))\n'
     if args.sync_notebook:
-        notebook = json.loads(NOTEBOOK.read_bytes())
-        train, = [c for c in notebook["cells"] if c.get("id") == "train"]
-        train.update(source=cell.splitlines(keepends=True), outputs=[], execution_count=None)
-        NOTEBOOK.write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    print(cell, end="")
+        path = NOTEBOOK.with_name("23_persian_surt_cv27_rnnt_epoch2_kaggle.ipynb") if args.epoch2 else NOTEBOOK
+        notebook = json.loads(path.read_bytes())
+        for label, body in (("stage", stage), ("train", monitor)):
+            cell, = [c for c in notebook["cells"] if c.get("id") == label]
+            cell.update(source=body.splitlines(keepends=True), outputs=[], execution_count=None)
+        path.write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    # The pasteable version stages files through the same Bash magic. Training is launched by the kernel.
+    if chr(39) * 3 in stage:
+        raise ValueError("Unexpected embedded delimiter")
+    print("stage = r" + chr(39)*3 + stage + chr(39)*3)
+    print('get_ipython().run_cell_magic("bash", "", stage.split("\\n", 1)[1])')
+    print(monitor, end="")
