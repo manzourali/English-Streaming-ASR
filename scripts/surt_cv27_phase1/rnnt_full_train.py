@@ -79,6 +79,28 @@ def selected(report, history):
     return min(history, key=ctc.rank)
 
 
+def previous_winner(prior):
+    pool = list(prior["history"])
+    if "previous_best" in prior:
+        pool.append(prior["previous_best"])
+    return min(pool, key=word_rank)
+
+
+def winner_identity(parent, prior, spec):
+    # A carried winner still has the identity of the epoch that wrote it.
+    if "winner_origin" not in spec:
+        return prior["identity"]
+    pin = spec["winner_origin"]
+    origin = read(verify(parent / pin["report"], pin["sha256"]))
+    best = previous_winner(prior)
+    if (origin["status"] != "complete" or origin["test_scored"] or origin["selected_parent"]
+            or origin["selected_step"] != best["step"]
+            or not any(all(row[k] == best[k] for k in ("step", "validation", "checkpoint"))
+                       for row in origin["history"])):
+        raise ValueError("Carried winner does not match the reviewed origin report")
+    return origin["identity"]
+
+
 def inputs(args, spec, env, sp):
     parent = args.out / "PRIVATE-parent"
     frozen = parent / "freeze"
@@ -94,7 +116,8 @@ def inputs(args, spec, env, sp):
     if continuing:
         old = prior["policy"]
         previous_config = "rnnt_full_train.json" if spec["encoder_epoch"] == 1 else f"rnnt_epoch{spec['encoder_epoch']}.json"
-        if (not prior["full_epoch_complete"] or prior["collapse_guard"] or prior["selected_parent"]
+        if (not prior["full_epoch_complete"] or prior["collapse_guard"]
+                or prior["selected_parent"] != ("winner_origin" in spec)
                 or prior["full_train_clips"] != spec["train_clips"] or prior["durable_step"] != spec["start_step"]
                 or pins["train_sha256"] != spec["full_train_sha256"] or entry["interval"] != spec["previous_interval"]
                 or old.get("encoder_step_origin", old["start_step"]) != spec["encoder_step_origin"] or old["head_epoch"] + 1 != spec["head_epoch"]
@@ -124,13 +147,21 @@ def inputs(args, spec, env, sp):
         "parent/" + pilot.TRAIN_MANIFEST: (parent / pilot.TRAIN_MANIFEST, pins["train_subset_sha256"], 64),
     }
     if "best_step" in spec:
-        best = min(prior["history"], key=word_rank)
+        best = previous_winner(prior)
         if (best["step"] != spec["best_step"] or best["checkpoint"]["sha256"] != spec["best_checkpoint_sha256"]
                 or not best["checkpoint"]["strict_model_reload"] or not entry["checkpoint"]["strict_model_reload"]
                 or spec["selection"] != "fewest_word_errors_then_earliest_step"):
             raise ValueError("The previous WER winner or final checkpoint requires review")
         name = f"PRIVATE-rnnt-{best['step']:06}.pt"
         members[name] = (parent / name, spec["best_checkpoint_sha256"], 512)
+        if "winner_origin" in spec:
+            pin = spec["winner_origin"]
+            previous_origin = prior["policy"].get("winner_origin")
+            if (Path(pin["report"]).name != pin["report"]
+                    or (previous_origin and pin != previous_origin)
+                    or (not previous_origin and pin["sha256"] != pins["parent_report_sha256"])):
+                raise ValueError("Invalid origin for the previous winner")
+            members["parent/" + pin["report"]] = (parent / pin["report"], pin["sha256"], 2)
     target = frozen / "train.jsonl"
     if continuing:
         members["parent/freeze/train.jsonl"] = (target, spec["full_train_sha256"], 128)
@@ -404,7 +435,7 @@ def finish(args, recipe, report, prior, parent, sources):
     out = args.out
     best, last = selected(report, report["history"]), report["history"][-1]
     path = transfer.checkpoint_path(out if best["interval"] else parent, best)
-    state = load_state(path, report["identity"] if best["interval"] else prior["identity"])
+    state = load_state(path, report["identity"] if best["interval"] else winner_identity(parent, prior, report["policy"]))
     if state["step"] != best["step"] or state["validation"] != best["validation"]:
         raise ValueError("Selected validation and checkpoint disagree")
     target = out / "PRIVATE-persian-recognizer.pt"
@@ -438,6 +469,9 @@ def finish(args, recipe, report, prior, parent, sources):
     files.update({"source/" + p.name: p for p in sources})
     files.update({"tokenizer/" + name: FA / name for name in ("bpe.model", "tokens.txt")})
     parent_name = parent_report(report["policy"])
+    if report["selected_parent"] and "winner_origin" in report["policy"]:
+        origin = report["policy"]["winner_origin"]["report"]
+        files["parent/" + origin] = parent / origin
     for name in (parent_name, pilot.TRAIN_MANIFEST, "freeze/validation.jsonl", "freeze/frozen.json",
                  "freeze/train.jsonl"):
         files["parent/" + name] = parent / name
@@ -487,7 +521,7 @@ def run(args, report, start):
                   history=[first], plan=plans, optimizer_steps=spec["start_step"], durable_step=spec["start_step"],
                   full_train_clips=0, resume_attempt=None, collapse_guard=False, full_epoch_complete=False)
     if "best_step" in spec:
-        previous_best = min(prior["history"], key=word_rank)
+        previous_best = previous_winner(prior)
         report["previous_best"] = dict(interval=0, step=previous_best["step"],
                                        validation=previous_best["validation"], checkpoint=previous_best["checkpoint"])
         sizes = Counter(len(batch) for part in parts for batch in part)
@@ -522,17 +556,42 @@ def run(args, report, start):
     compute = time.monotonic()
     deadline = compute + spec["session_seconds"]
 
+    monitor = []
+    if "monitor_train_clips" in spec:
+        # A fixed in-sample diagnostic, independent of sampler order and validation ranking.
+        monitor = sorted(train, key=lambda row: hashlib.sha256(
+            f'{identity["seed"]}:rnnt-train-monitor:{row["source_id"]}'.encode()).digest()
+        )[:spec["monitor_train_clips"]]
+        if len(monitor) != spec["monitor_train_clips"] or any(r["split"] != "train" for r in monitor):
+            raise ValueError("Invalid train monitor sample")
+        digest = hashlib.sha256("\n".join(r["source_id"] for r in monitor).encode()).hexdigest()
+        report["train_monitor"] = dict(clips=len(monitor), sample_sha256=digest, by_step={})
+        if completed:
+            previous = read(args.resume_dir / f"progress-{completed:02}.json")["train_monitor"]
+            if previous["sample_sha256"] != digest:
+                raise ValueError("Train monitor changed on resume")
+            report["train_monitor"]["by_step"].update(previous["by_step"])
+
     def evaluate(step):
         print(f"Validating step {step} on {len(validation)} held-out clips", flush=True)
         path = out / f"PRIVATE-val-{step:06}.jsonl"
         v = transfer.evaluate(model, recipe, frontend, validation, sp, deadline, path)
         print(f"Step {step} | WER {v['wer']:.2%} | CER {v['cer']:.2%} | single {v['single_token_utterances']}"
               f" | empty {v['empty_normalized_texts']} | distinct {v['distinct_normalized_outputs']}/256", flush=True)
+        if monitor:
+            started = time.monotonic()
+            scores = transfer.evaluate(model, recipe, frontend, monitor, sp, deadline,
+                                       out / f"PRIVATE-train-monitor-{step:06}.jsonl")
+            report["train_monitor"]["by_step"][str(step)] = dict(
+                train=scores, validation_wer=v["wer"], gap_pp=100*(v["wer"]-scores["wer"]),
+                seconds=time.monotonic()-started)
+            print(f"Train monitor | step {step} | {len(monitor)} clips | WER {scores['wer']:.2%}"
+                  f" | validation {v['wer']:.2%}", flush=True)
         return v, full.validation_edits(path, v)
 
     if "previous_best" in report and report["previous_best"]["step"] != last["step"]:
         best = report["previous_best"]
-        saved = load_state(transfer.checkpoint_path(parent, best), prior["identity"])
+        saved = load_state(transfer.checkpoint_path(parent, best), winner_identity(parent, prior, spec))
         if saved["step"] != best["step"] or saved["validation"] != best["validation"]:
             raise ValueError("Prior WER winner does not match the reviewed receipt")
         strict(model, saved["model"])

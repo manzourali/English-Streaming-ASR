@@ -55,7 +55,7 @@ def run_with_progress(launch_file):
                                           "Free storage", "Validating step", "Baseline reproduced", "Step ",
                                           "Strict reload", "Exporting ", "Output collapse", "Stopped after",
                                           "Status ", "Private recovery", "Share only", "Fbank |", "Batch probe |",
-                                          "Batch plan |")):
+                                          "Batch plan |", "Train monitor |")):
                         if line.startswith("Step "):
                             metrics = line
                         status = line

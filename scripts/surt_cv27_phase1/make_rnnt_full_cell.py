@@ -132,7 +132,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sync-notebook", action="store_true")
     epochs = parser.add_mutually_exclusive_group()
-    for i in range(2, 7):
+    for i in range(2, 8):
         epochs.add_argument(f"--epoch{i}", dest="epoch", action="store_const", const=i)
     args = parser.parse_args()
     epoch = args.epoch or 1
