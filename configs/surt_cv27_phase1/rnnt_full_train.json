@@ -1,0 +1,25 @@
+{
+  "attempt": "transfer.0TwfAV",
+  "report_sha256": "3772a5848c0be3ace424af6da51e5fc79e2bf6af6b006a0591731520a15d8ee7",
+  "start_step": 4412,
+  "checkpoint_sha256": "9c6f6184b7cae1a876a2e6a1b96100b5c12be531aa163fc4357616491b47c599",
+  "ctc_attempt": "resume-full.lMgIBj",
+  "ctc_report_sha256": "d42cc59bd51e9d654adb415094ab18c4494a0d9ee80f9d184470b1aa7e783073",
+  "full_train_sha256": "a310a7fd089f7185e5dc911f86f83aafb5d90647cfe6437689bfa00ac26abd10",
+  "train_clips": 30411,
+  "full_epochs": 1,
+  "sampler_epoch": 6,
+  "head_epoch": 3,
+  "encoder_base_lr": 0.0005,
+  "validation_intervals": 4,
+  "first_check_updates": 500,
+  "session_seconds": 10800,
+  "min_free_bytes": 4294967296,
+  "stop_fraction": 0.5,
+  "ctc_batches": [
+    "6400e62e579026f8232ea9d94cfe84ca5208711b7dd40652e09950bfd74a6865",
+    "28d08168a6c9923af3c274ec61cf3b243bac7121a8576f6d32f7eeec3cba7759",
+    "d40136f808aae5b823b4fb1f899e18d5d45c5d9095908b0133db9f07ee3125e3",
+    "0bbc1378ccfa2c168e6ddd066f43e67d17166a471e8ffd29a20be79e63d09ee0"
+  ]
+}

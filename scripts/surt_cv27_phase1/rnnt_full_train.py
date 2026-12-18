@@ -1,0 +1,432 @@
+"""One supervised CV27 pass from the reviewed RNN-T transfer checkpoint."""
+import argparse
+from collections import Counter
+import hashlib
+import math
+from pathlib import Path
+import shutil
+import sys
+import tarfile
+import time
+import traceback
+
+from lhotse.utils import fix_random_seed
+import torch
+
+import ctc_control as ctc
+import ctc_full_train as full
+import pilot_output_audit as pilot
+import rnnt_transfer as transfer
+from fit import Frontend, load_frozen, load_state, losses, runtime
+from phase_common import CFG, FA, FA_PIN, ROOT, atomic, head, read, sha, verify, write
+from recognition import Recipe, STREAM, export, import_file, persian_tokenizer, strict
+
+REPORT = "rnnt-full-train.json"
+BUNDLE = "PRIVATE-rnnt-full-recovery.tar.gz"
+
+
+def copy_verified(source, dest, digest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as stream:
+        atomic(dest, lambda sink: shutil.copyfileobj(stream, sink))
+    verify(dest, digest)
+
+
+def recover(source, files):
+    """Copy only named, bounded data files. Never import scripts from a bundle."""
+    pending = dict(files)
+    if source.is_dir():
+        for name, (target, digest, limit) in files.items():
+            alt = name.removeprefix("parent/")
+            for path in (source / name, source / "PRIVATE-input" / alt, source / "PRIVATE-parent" / alt):
+                if path.is_file() and 0 < path.stat().st_size <= limit * 2**20:
+                    copy_verified(path, target, digest)
+                    del pending[name]
+                    break
+    else:
+        with tarfile.open(source, "r|gz") as archive:
+            for item in archive:
+                if item.name not in pending:
+                    continue
+                target, digest, limit = pending.pop(item.name)
+                if not item.isfile() or not 0 < item.size <= limit * 2**20:
+                    raise ValueError(f"Invalid input member {item.name}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(item) as stream:
+                    atomic(target, lambda sink: shutil.copyfileobj(stream, sink))
+                verify(target, digest)
+                if not pending:
+                    break
+    if pending:
+        raise ValueError(f"Wrong saved output. Missing {sorted(pending)} in {source}")
+
+
+def inputs(args, spec, env, sp):
+    parent = args.out / "PRIVATE-parent"
+    frozen = parent / "freeze"
+    # The report hash establishes the original tokenizer, manifests and source hashes.
+    report_path = parent / transfer.REPORT
+    recover(args.rnnt, {transfer.REPORT: (report_path, spec["report_sha256"], 2)})
+    prior = read(report_path)
+    pins, entry = prior["identity"], prior["history"][-1]
+    policy = prior["policy"]
+    if (prior["status"] != "complete" or prior["test_scored"] or not prior["ctc_counts_reproduced"]
+            or prior["attempt"] != spec["attempt"] or prior["selected_step"] != spec["start_step"]
+            or entry["step"] != spec["start_step"] or entry["checkpoint"]["sha256"] != spec["checkpoint_sha256"]
+            or pins["ctc_report_sha256"] != spec["ctc_report_sha256"] or pins["project_sha"] != head(ROOT)
+            or pins["icefall_sha"] != CFG["icefall_revision"] or pins["seed"] != CFG["seed"]
+            or pins["versions"] != env["versions"] or pins["precision"] != env["precision"]
+            or pins["tokenizer_sha256"] != FA_PIN["sha256"]):
+        raise ValueError("Inputs or runtime differ from the approved single-talker experiment")
+    for module in (transfer, pilot, ctc):
+        path = Path(module.__file__)
+        verify(path, pins["source_hashes"][path.name])
+    checkpoint = entry["checkpoint"]["file"]
+    recover(args.rnnt, {
+        checkpoint: (parent / checkpoint, spec["checkpoint_sha256"], 512),
+        "parent/freeze/frozen.json": (frozen / "frozen.json", pins["frozen_sha256"], 8),
+        "parent/freeze/validation.jsonl": (frozen / "validation.jsonl", pins["validation_sha256"], 8),
+        "parent/" + pilot.TRAIN_MANIFEST: (parent / pilot.TRAIN_MANIFEST, pins["train_subset_sha256"], 64),
+    })
+    target = frozen / "train.jsonl"
+    if args.train.name == "train.jsonl" and args.train.is_file():
+        copy_verified(args.train, target, spec["full_train_sha256"])
+    else:
+        recover(args.train, {"freeze/train.jsonl": (target, spec["full_train_sha256"], 128)})
+    receipt, subset, _, validation = ctc.load_splits(parent, frozen, pins, policy, sp)
+    train = load_frozen(frozen, "train")
+    lookup = full.validate_train(train, subset, validation, receipt, sp, dict(policy, train_clips=spec["train_clips"]))
+    return parent, prior, receipt, train, lookup, validation
+
+
+def schedule(train, policy, spec):
+    # Reuse the exact reviewed CTC shuffle. The scheduler has its own RNN-T epoch counter.
+    quarters, parts = full.plan_epoch(train, policy, dict(spec, completed_passes=spec["sampler_epoch"]))
+    if spec["full_epochs"] != 1 or [p["batch_order_sha256"] for p in quarters] != spec["ctc_batches"]:
+        raise ValueError("Unexpected full-train schedule")
+    n = spec["first_check_updates"]
+    parts = [parts[0][:n], parts[0][n:], *parts[1:]]
+    plan, step, seen = [], spec["start_step"], 0
+    for i, batches in enumerate(parts, 1):
+        ids = [[cut.id for cut in batch] for batch in batches]
+        digest = hashlib.sha256("".join(",".join(batch) + "\n" for batch in ids).encode()).hexdigest()
+        count = sum(map(len, ids))
+        step += len(ids)
+        seen += count
+        plan.append(dict(interval=i, step=step, train_clips=count, cumulative_clips=seen,
+                         seed=policy["seed"] + 10000 * i + spec["head_epoch"], batch_order_sha256=digest))
+    return plan, parts
+
+
+def optimizers(model, upstream, policy, spec):
+    groups = {"head": [], "encoder": []}
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if not name.startswith(("encoder.", *transfer.PREFIXES)):
+            raise ValueError(f"Unexpected parameter {name}")
+        groups["encoder" if name.startswith("encoder.") else "head"].append((name, param))
+    if not all(groups.values()):
+        raise ValueError("Both the encoder and the transducer heads must be trainable")
+    result = {}
+    for key, group in groups.items():
+        lr = policy["base_lr"] if key == "head" else spec["encoder_base_lr"]
+        opt = upstream.ScaledAdam([p for _, p in group], lr=lr, clipping_scale=policy["clipping_scale"],
+                                  parameters_names=[[name for name, _ in group]])
+        result[key] = (opt, upstream.Eden(opt, **policy["eden"]))
+    return result
+
+
+def check_cursor(pair, count, epoch):
+    opt, scheduler = pair
+    if (scheduler.batch, scheduler.epoch) != (count, epoch) or {v["step"] for v in opt.state.values()} != {count}:
+        raise ValueError("ScaledAdam or Eden counter mismatch")
+
+
+def restore(model, opts, path, identity, entry, spec):
+    state = load_state(path, identity)
+    step = entry["step"]
+    if state["step"] != step or state["validation"] != entry["validation"]:
+        raise ValueError("Checkpoint does not match the saved validation receipt")
+    strict(model, state["model"])
+    opts["head"][0].load_state_dict(state["optimizer"])
+    opts["head"][1].load_state_dict(state["scheduler"])
+    if step == spec["start_step"]:
+        check_cursor(opts["head"], step, spec["head_epoch"] - 1)
+        opts["head"][1].step_epoch(spec["head_epoch"])
+        opts["encoder"][1].step_epoch(0)
+    else:
+        if state["interval"] != entry["interval"]:
+            raise ValueError("Mismatched interval")
+        opts["encoder"][0].load_state_dict(state["encoder_optimizer"])
+        opts["encoder"][1].load_state_dict(state["encoder_scheduler"])
+        check_cursor(opts["head"], step, spec["head_epoch"])
+        check_cursor(opts["encoder"], step - spec["start_step"], 0)
+    set_counts(model, step, spec)
+
+
+def set_counts(model, step, spec):
+    ctc.set_step(model, step)
+    ctc.set_step(model.encoder, spec["encoder_start"] + step - spec["start_step"])
+
+
+def train_interval(model, opts, frontend, batches, lookup, plan, report, deadline):
+    spec = report["policy"]
+    model.train()
+    fix_random_seed(plan["seed"])
+    totals, peak, seen = Counter(), 0., 0
+    started = time.monotonic()
+    initial = report["optimizer_steps"]
+    for batch in batches:
+        ctc.check_time(deadline)
+        records = [lookup[c.id] for c in batch]
+        if sum(r["duration_seconds"] for r in records) > report["parent_policy"]["max_batch_seconds"] + 1e-6:
+            raise ValueError("Batch exceeds the duration budget")
+        x, lens = frontend.batch(records)
+        if any(len(r["labels"]) > n for r, n in zip(records, (((lens-7)//2+1)//2).tolist(), strict=True)):
+            raise ValueError("A training target exceeds greedy frame capacity")
+        for opt, _ in opts.values():
+            opt.zero_grad()
+        step = report["optimizer_steps"] + 1
+        # The step-4412 parent has already completed the 2000-step loss warmup.
+        loss, values = losses(model, x, lens, records)
+        loss.backward()
+        norms, before = {}, {}
+        for key, (opt, sched) in opts.items():
+            grads = [p for g in opt.param_groups for p in g["params"] if p.grad is not None]
+            norm = torch.stack([p.grad.detach().norm() for p in grads]).norm().item() if grads else 0
+            if not math.isfinite(norm) or norm <= 0:
+                raise FloatingPointError(f"Invalid {key} gradient before step {step}")
+            norms[key] = norm
+            if step == initial + 1:
+                p = next(p for p in grads if torch.count_nonzero(p.grad).item())
+                before[key] = p, p.detach().clone()
+            sched.step_batch(step if key == "head" else step - spec["start_step"])
+        set_counts(model, step, spec)
+        for opt, _ in opts.values():
+            opt.step()
+        if before:
+            changed = {k: (p.detach()-v).abs().max().item() for k, (p, v) in before.items()}
+            if not all(math.isfinite(v) and v > 0 for v in changed.values()):
+                raise FloatingPointError("No finite update on both parts of the recognizer")
+            proof = dict(step=step, max_absolute_change=changed, gradient_norm=norms)
+            report["latest_update_proof"] = proof
+        report["optimizer_steps"] = step
+        seen += len(records)
+        totals.update(values)
+        peak = max(peak, *norms.values())
+        if step % 100 == 0 or step == plan["step"]:
+            end = report["plan"][-1]["step"]
+            eta = (end - step) * (time.monotonic() - started) / (step - initial) / 60
+            ratio = (step - spec["start_step"]) / (end - spec["start_step"])
+            print(f"[{'#'*int(24*ratio):.<24}] {ratio:.1%} | step {step}/{end} | loss {totals['combined']/seen:.2f}"
+                  f" | update ETA {eta:.1f} min plus validation and saving", flush=True)
+    if seen != plan["train_clips"] or step != plan["step"]:
+        raise ValueError("Training interval did not cover its planned records")
+    check_cursor(opts["head"], step, spec["head_epoch"])
+    check_cursor(opts["encoder"], step - spec["start_step"], 0)
+    return dict(train_loss_per_clip={k: v/seen for k, v in totals.items()}, first_update=proof,
+                peak_gradient_norm=peak, lr={k: opt.param_groups[0]["lr"] for k, (opt, _) in opts.items()})
+
+
+def save(out, model, recipe, opts, entry, identity):
+    path = out / f"PRIVATE-rnnt-{entry['step']:06}.pt"
+    weights = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+    state = dict(model=weights, identity=identity, interval=entry["interval"], step=entry["step"],
+                 validation=entry["validation"], optimizer=opts["head"][0].state_dict(),
+                 scheduler=opts["head"][1].state_dict(), encoder_optimizer=opts["encoder"][0].state_dict(),
+                 encoder_scheduler=opts["encoder"][1].state_dict())
+    atomic(path, lambda stream: torch.save(state, stream))
+    saved = load_state(path, identity)
+    strict(recipe.single(), saved["model"])
+    if any(not torch.equal(v, saved["model"][k]) for k, v in weights.items()):
+        raise ValueError("Saved RNN-T differs from memory")
+    return dict(file=path.name, sha256=sha(path), strict_model_reload=True)
+
+
+def resume(folder, out, report):
+    receipts = sorted(folder.glob("progress-[0-9][0-9].json"))
+    if not receipts or receipts[-1].name == "progress-00.json":
+        raise ValueError("No complete interval in RESUME_DIR. Leave it empty to restart at step 4412.")
+    old = read(receipts[-1])
+    history = old["history"]
+    n = len(history) - 1
+    if (not 1 <= n <= len(report["plan"]) or old["identity"] != report["identity"]
+            or old["plan"] != report["plan"] or history[0] != report["history"][0]
+            or old["durable_step"] != history[-1]["step"] or old.get("collapse_guard")
+            or any(any(e[k] != v for k, v in p.items())
+                   for e, p in zip(history[1:], report["plan"][:n], strict=True))):
+        raise ValueError("Resume receipt does not match this run or requires review")
+    for e in (min(history, key=ctc.rank), history[-1]):
+        if not e["interval"]:
+            continue
+        path = transfer.checkpoint_path(folder, e)
+        if not (out / path.name).exists():
+            copy_verified(path, out / path.name, e["checkpoint"]["sha256"])
+    report.update(history=history, resume_attempt=old["attempt"], durable_step=old["durable_step"],
+                  full_train_clips=history[-1]["cumulative_clips"], optimizer_steps=old["durable_step"])
+
+
+def finish(args, recipe, report, prior, parent, sources):
+    out = args.out
+    best, last = min(report["history"], key=ctc.rank), report["history"][-1]
+    path = transfer.checkpoint_path(out if best["interval"] else parent, best)
+    state = load_state(path, report["identity"] if best["interval"] else prior["identity"])
+    if state["step"] != best["step"] or state["validation"] != best["validation"]:
+        raise ValueError("Selected validation and checkpoint disagree")
+    target = out / "PRIVATE-persian-recognizer.pt"
+    coverage = {}
+
+    def save_export(stream):
+        coverage.update(export(recipe, best["checkpoint"]["sha256"], state["model"], stream,
+                               scope="cv27_single_talker_rnnt_quality_open"))
+    atomic(target, save_export)
+    exported = load_state(target)
+    strict(recipe.single(), exported["model"])
+    if any(not torch.equal(v, exported["model"][k]) for k, v in state["model"].items()):
+        raise ValueError("Recognizer export mismatch")
+    write(out / "export-coverage.json", coverage)
+    report.update(selected_step=best["step"], selected_parent=not best["interval"],
+                  recognizer_export=dict(file=target.name, sha256=sha(target), tensors=len(coverage["exported"]),
+                  strict_single_reload=True, strict_surt_recipient_load=coverage["strict_surt_recipient_load"],
+                  coverage_sha256=sha(out / "export-coverage.json"), approved_for_multispeaker_training=False))
+    report["improvement_vs_4412"] = {
+        label: {k + "_reduction": report["history"][0]["validation"][k] - e["validation"][k]
+                for k in ("word_errors", "character_errors")} for label, e in (("selected", best), ("last", last))}
+    report["status"] = "review_required" if report["collapse_guard"] else "complete"
+    write(out / REPORT, report)
+    files = {f.name: f for f in (path, target, transfer.checkpoint_path(out, last), out / REPORT,
+                                out / "run.json", out / "export-coverage.json",
+                                out / f"progress-{last['interval']:02}.json")}
+    files.update({"source/" + p.name: p for p in sources})
+    files.update({"tokenizer/" + name: FA / name for name in ("bpe.model", "tokens.txt")})
+    for name in (transfer.REPORT, pilot.TRAIN_MANIFEST, "freeze/validation.jsonl", "freeze/frozen.json",
+                 "freeze/train.jsonl"):
+        files["parent/" + name] = parent / name
+
+    def bundle(stream):
+        with tarfile.open(fileobj=stream, mode="w:gz", compresslevel=1) as archive:
+            for name, file in files.items():
+                archive.add(file, arcname=name, recursive=False)
+    recovery = out / BUNDLE
+    atomic(recovery, bundle)
+    write(out / "bundle-index.json", dict(report_sha256=sha(out / REPORT), recovery_sha256=sha(recovery)))
+    print(f"Status {report['status']} | selected {best['step']} | latest {last['step']} | test untouched", flush=True)
+    print(f"Private recovery {recovery}", flush=True)
+
+
+def run(args, report, start):
+    out = args.out
+    spec = read(args.policy)
+    env = runtime()
+    torch.cuda.reset_peak_memory_stats()
+    sp, _ = persian_tokenizer()
+    recipe = Recipe(args.icefall)
+    parent, prior, receipt, train, lookup, validation = inputs(args, spec, env, sp)
+    policy = prior["policy"]
+    spec["encoder_start"] = prior["identity"]["ctc_step"]
+    plans, parts = schedule(train, policy, spec)
+    sources = [args.policy, Path(__file__), Path(full.__file__), Path(full.continuation.__file__),
+               Path(ctc.__file__), Path(pilot.__file__), Path(transfer.__file__)]
+    identity = dict(prior["identity"], source_hashes={p.name: sha(p) for p in sources},
+                    parent_report_sha256=spec["report_sha256"], parent_checkpoint_sha256=spec["checkpoint_sha256"],
+                    train_sha256=spec["full_train_sha256"])
+    baseline = prior["history"][-1]
+    first = dict(interval=0, step=spec["start_step"], cumulative_clips=0,
+                 validation=baseline["validation"], checkpoint=baseline["checkpoint"])
+    report.update(identity=identity, environment=env, policy=spec, parent_policy=policy, scorer=prior["scorer"],
+                  data=dict(train=receipt["selected"]["train"], validation=receipt["selected"]["validation"],
+                            limitations=prior["data"]["limitations"]), quality_gate=receipt["quality_gate"],
+                  history=[first], plan=plans, optimizer_steps=spec["start_step"], durable_step=spec["start_step"],
+                  full_train_clips=0, resume_attempt=None, collapse_guard=False, full_epoch_complete=False)
+    if args.resume_dir:
+        resume(args.resume_dir, out, report)
+    last = report["history"][-1]
+    completed = last["interval"]
+    report["resumed_step"] = last["step"]
+    print(f"Verified inputs | {len(train)} train | {len(validation)} validation | steps {last['step']} to {plans[-1]['step']}",
+          flush=True)
+    required = [lookup[c.id] for part in parts[completed:] for batch in part for c in batch] + validation
+    print("Checking the clip cache and mounted archive before training", flush=True)
+    clips, report["clips_restored"] = pilot.audit_clip_root(args.clips, args.archive, out, required)
+    free = shutil.disk_usage(out).free
+    print(f"Free storage after audio preparation {free/2**30:.2f} GiB", flush=True)
+    if free < spec["min_free_bytes"]:
+        raise OSError("Need 4 GiB after audio preparation. Use a fresh session with private mounted inputs.")
+    frontend = Frontend(clips)
+    write(out / "run.json", dict(identity=identity, environment=env, command=sys.argv,
+                                 feature_options=frontend.options, clip_root=str(clips)))
+    upstream = import_file("full_rnnt_optim", verify(args.icefall / STREAM / "optim.py", policy["upstream_optimizer_sha256"]))
+    model = recipe.single().cuda()
+    opts = optimizers(model, upstream, policy, spec)
+    compute = time.monotonic()
+    deadline = compute + spec["session_seconds"]
+    restore(model, opts, transfer.checkpoint_path(out if completed else parent, last),
+            identity if completed else prior["identity"], last, spec)
+
+    def evaluate(step):
+        path = out / f"PRIVATE-val-{step:06}.jsonl"
+        v = transfer.evaluate(model, recipe, frontend, validation, sp, deadline, path)
+        print(f"Step {step} | WER {v['wer']:.2%} | CER {v['cer']:.2%} | single {v['single_token_utterances']}"
+              f" | empty {v['empty_normalized_texts']} | distinct {v['distinct_normalized_outputs']}/256", flush=True)
+        return v, full.validation_edits(path, v)
+
+    scores, edits = evaluate(last["step"])
+    drift = [k for k in scores if k != "mean_loss_per_utterance" and scores[k] != last["validation"][k]]
+    if drift:
+        raise ValueError(f"Validation drift before training: {drift}")
+    report["resume_evidence"] = dict(step=last["step"], validation_edits=edits, mismatches=drift,
+                                    head_optimizer_restored=True, encoder_optimizer_restored=bool(completed))
+    print("Baseline reproduced | both encoder and RNN-T heads are trainable", flush=True)
+    write(out / f"progress-{completed:02}.json", report)
+    for plan, batches in zip(plans[completed:], parts[completed:], strict=True):
+        metrics = train_interval(model, opts, frontend, batches, lookup, plan, report, deadline)
+        scores, edits = evaluate(plan["step"])
+        entry = dict(plan, validation=scores, validation_edits=edits, **metrics)
+        if shutil.disk_usage(out).free < policy["min_free_bytes"]:
+            raise OSError("Insufficient checkpoint reserve. Preserve the latest completed interval.")
+        entry["checkpoint"] = save(out, model, recipe, opts, entry, identity)
+        report["history"].append(entry)
+        threshold = spec["stop_fraction"] * scores["utterances"]
+        collapse = max(scores["empty_normalized_texts"], scores["most_common_output_count"],
+                       scores["utterances"] - scores["multi_token_utterances"]) >= threshold
+        report.update(durable_step=plan["step"], full_train_clips=plan["cumulative_clips"], collapse_guard=collapse,
+                      elapsed_seconds=time.monotonic()-start, compute_seconds=time.monotonic()-compute,
+                      peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated())
+        write(out / f"progress-{plan['interval']:02}.json", report)
+        print(f"Strict reload OK | durable step {plan['step']} | {plan['cumulative_clips']}/{len(train)} clips", flush=True)
+        if collapse:
+            print("Output collapse guard triggered. Stop for review.", flush=True)
+            break
+    report.update(full_epoch_complete=report["full_train_clips"] == len(train),
+                  elapsed_seconds=time.monotonic()-start, compute_seconds=time.monotonic()-compute,
+                  peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated())
+    finish(args, recipe, report, prior, parent, sources)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("rnnt", "train", "archive", "clips", "icefall", "out", "policy", "resume-dir"):
+        parser.add_argument("--" + name, type=Path, required=name != "resume-dir")
+    parser.add_argument("--authorized", action="store_true")
+    args = parser.parse_args()
+    if not args.authorized or not Path("/kaggle/input").is_dir():
+        parser.error("Use the authorized private Kaggle cell only")
+    report = dict(scope="cv27_single_talker_rnnt_full_train", attempt=args.out.name, test_scored=False,
+                  status="running", quality_gate="OPEN")
+    start = time.monotonic()
+    try:
+        run(args, report, start)
+    except Exception as exc:
+        traceback.print_exc()
+        report.update(status="incomplete", failure_type=type(exc).__name__, elapsed_seconds=time.monotonic()-start)
+        write(args.out / ("bundle-failure.json" if (args.out / REPORT).exists() else REPORT), report)
+        print(f"Stopped after step {report.get('optimizer_steps', 'unknown')} | {exc}", flush=True)
+        return 2
+    finally:
+        print(f"Share only the aggregate report: {args.out / REPORT}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
