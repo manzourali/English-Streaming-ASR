@@ -1,0 +1,15 @@
+{
+  "step": 71844,
+  "report_sha256": "a55a2934115e9728849cb6685720a67af3b953a96bd9f4b9d178d434edaa1746",
+  "project_sha": "62ea30a99e621c26b2f73b275207b2b8705ceead",
+  "icefall_sha": "f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1",
+  "beam": 4,
+  "greedy_max_sym_per_frame": 1,
+  "cache_attempt": "epoch4.c8pCp4",
+  "seed": 20261209,
+  "speaker_resamples": 10000,
+  "deadline_seconds": 1800,
+  "previous_greedy_sha256": "dc05220555d8e19047766ef7168248ff4287137d0135c2482693ed8160942145",
+  "paired_review_sha256": "3b827603480d71d59ddb959a947350c730467688f2005d5809f12c3fa0369b20",
+  "personal_report_sha256": "bb9471854b0831a82748335a39926d97150d2b0973d7b0e878b570578e9989ac"
+}
