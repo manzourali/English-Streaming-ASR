@@ -10,19 +10,19 @@ The lightweight core is intentionally consistent across the project manifests:
 | Developer/test install | `requirements.txt` | Core plus pytest `>=7.0` |
 | Local approximation of supplied Kaggle image | `environment.yml` | Python 3.13, NumPy 2.1.3, PyYAML, pytest; no GPU stack |
 
-Optional packages are deliberately separated: `soundfile` for audio, `webrtcvad-wheels` for Phase 2, and `datasets`/`huggingface_hub` for model/data paths. PyTorch, Transformers, PEFT, and exact SURT/Icefall dependencies are not pinned by the minimal artifact because no verified final model recipe was executed. Pinning an arbitrary version would be less reproducible than recording the exact external recipe after it is selected.
+Optional audio and data packages are separated from the lightweight core. The executed Persian training recipe uses the isolated Kaggle Icefall environment with source and dependency pins in `configs/surt_base/` and `configs/surt_cv27_phase1/`. Follow the [CV27 training runbook](KAGGLE_SURT_CV27_PHASE1_FA.md) for exact dependency versions and precision. The lightweight package manifests serve development and diagnostic tooling.
 
 ## Capturing an executed environment
 
 `configs/kaggle_environment.json` transcribes the user-supplied
 `kaggle_env_info.md`; it is a reference snapshot, not an executed lockfile.
-The active notebook setup constrains the versions of installed ML/audio
-packages dynamically, rather than forcing a different Kaggle image to install
-that snapshot. Resolver conflicts stop setup. Each notebook saves these actual
+The generic scaffold notebook setup constrains installed ML/audio
+package versions dynamically. The active CV27 training notebook uses its
+pinned, isolated recipe environment. Resolver conflicts stop setup. Each notebook saves these actual
 constraints, a complete pip freeze and a timestamped environment report.
 See [Kaggle environment compatibility](KAGGLE_ENVIRONMENT.md).
 
-Run:
+Reference audit commands (execution requires the applicable user authorization):
 
 ```bash
 python3 scripts/check_environment.py --json

@@ -10,118 +10,91 @@ project evaluates transcript accuracy and streaming behavior.
 
 The existing repository/package names are kept for installation compatibility.
 
-Start with the [current Persian roadmap](docs/PERSIAN_SURT_ROADMAP_FA.md).
-The synthetic infrastructure smoke and real English stage 1A passed. The real
-Persian mini run `mini-20261119-d` passed the stage 1B technical gate, including
-one update, strict reload and the user's auditory confirmation. Its mini
-validation/test PI-WER is 100%; useful Persian recognition is not established.
-**The technical 1C streaming gate is accepted** for `streamb-20261120-a`:
-bounded full-model state, same-context parity, reset/EOF/tail and pre-EOF tokens.
-The saved checkpoint has only one Persian update; useful Persian adaptation,
-real long-conversation quality and live delivery/endpoint latency remain unproven.
-Stage 2's `pilot2-20261202-b` review bundle is now verified: all seven indexed
-hashes match, contract tests passed on Kaggle, 64 clips/eight speakers totaling
-265.272 seconds were prepared, and the 512-piece BPE used only 32 train sentences.
-Unknown token counts are 0/288 train, 1/216 validation and 1/432 test.
-**Gate 2 remains OPEN** for MP3 source-integrity review, cross-release speaker-ID
-continuity, complete exposure history, reencoded duplicates and historical
-transfer accounting. These are preparation/coverage results, not Persian ASR
-quality. Technical evidence supports engineering planning; formal acceptance
-and training-scale quality/cost remain open.
+## Current training status (2026-12-19)
 
-The independent English LibriCSS run `en-libricss-20261202T211112-b06011` is
-**accepted for practical two-branch English recognition** after scoring and the
-user's listening review: 28 successful decodes, zero failures, and two nonempty
-branches for all 24 overlapping samples. Overall ORC-WER is 21.19%; overlap-only
-ORC-WER is 23.97%. This uses reference segmentation and the official Base
-checkpoint; it does not establish fixed speaker identities, live streaming,
-paper reproduction or Persian quality. Persian gate 2 remains OPEN.
+The initial feasibility phase has concluded by decision of the researcher and
+academic supervisor. The active project follows the Persian fine-tuning phases
+and the original Icefall SURT 2.0 recipe. The sole ASR research model is SURT
+2.0. WhisperRT and comparisons with other ASR systems are outside the scope.
 
-- [Accepted English LibriCSS result and evidence limits](docs/experiments/surt_libricss_eval_review_2026-12-03.md)
-- [Independent English LibriCSS reproducibility runbook](docs/KAGGLE_SURT_LIBRICSS_EVAL_RUNBOOK_FA.md)
-- [Stage 2 result, evidence limits and project-start decision](docs/experiments/surt_pilot_2_review_2026-12-02.md)
-- [Stage 2 bounded pilot data and text runbook](docs/KAGGLE_SURT_PILOT_2_RUNBOOK_FA.md)
-- [Stage 2 source/access blockers and versioned data contract](docs/SURT_PILOT_DATA_CONTRACT_FA.md)
-- [Accepted 1C-B reproducibility runbook and session restoration](docs/KAGGLE_SURT_STREAMING_1CB_RUNBOOK_FA.md)
-- [State, context and EOF contract for 1C-B](docs/SURT_1CB_STATE_CONTRACT.md)
-- [Reviewed stage 1B evidence and limitations](docs/experiments/surt_mini_1b_review_2026-11-19.md)
-- [Later gated prompts: mini Persian → data → adaptation → evaluation](docs/prompts/PERSIAN_SURT_FOLLOWUPS.md)
-- [Download all logs as one archive; what belongs in Git](docs/KAGGLE_SURT_ARTIFACTS_FA.md)
-- [Recorded smoke evidence and remaining measurements](docs/experiments/surt_smoke_2026-11-12.md)
-- [Successful synthetic-smoke procedure](docs/KAGGLE_SURT_RUNBOOK.md)
+Phase 1 is in progress. The fixed Persian 500-piece BPE was trained on
+normalized Common Voice 27.0 Persian train text. The SURT Base-compatible
+encoder was adapted through CTC, followed by frozen-encoder RNN-T head training
+and joint adaptation on 30,411 eligible train clips from 206 speakers (about
+32.25 hours). Epoch 8 completed in Notebook 31. The recognizer with light
+SpecAugment (B, step 79,386) achieved greedy validation WER of 46.23% (729/1,577
+words) on the fixed 256-clip sample. It is a provisional candidate. Notebook 32
+implements a review using fresh dev speakers before deciding on further training.
+Results from that review are pending in the repository. The test set remains
+reserved for final evaluation. The full Persian multi-talker model has yet to
+be trained and evaluated.
 
-## Implementation boundaries
+- [Active fine-tuning phases](phases.md) and [Persian roadmap](docs/PERSIAN_SURT_ROADMAP_FA.md)
+- [Current CV27 training runbook](docs/KAGGLE_SURT_CV27_PHASE1_FA.md)
+- [Fixed Persian BPE](assets/lang_bpe_500_fa/README.md) and [tokenizer pipeline](tokenizer_pipeline/README.md)
+- [CTC encoder adaptation](docs/experiments/surt_cv27_ctc_full_2026-12-18.md) and [RNN-T transfer](docs/experiments/surt_cv27_rnnt_transfer_2026-12-18.md)
+- [Epoch 8 SpecAugment evidence](docs/experiments/surt_cv27_rnnt_specaugment_2026-12-18.md) and [fresh-dev review notebook](notebooks/32_persian_surt_cv27_dev_review_kaggle.ipynb)
+- [Kaggle artifact retention and recovery](docs/KAGGLE_SURT_ARTIFACTS_FA.md)
 
-Audio handling, controlled two-source mixtures, split validation, Persian text
-utilities, scheduler/state contracts and short-mixture PI-WER are available.
-The actual pinned Icefall recipe is the current model-execution path. A compatible
-trained native export and the external training backend for this repository's
-wrappers are not supplied. Those missing wrappers do not block testing the
-upstream pretrained recipe. Mini Persian vocabulary transfer has actual Kaggle
-evidence. The 1C-B upstream adapters now have bounded stateful streaming evidence;
-held-out Persian ORC-WER, real live delivery and useful Persian quality still need validation.
+## Fine-tuning pipeline
 
-The old single-stream comparison model, baseline notebook and heuristic-router
-artifacts have been removed. Generic VAD/OSD diagnostics are retained outside
-the SURT recognition path. Shared device selection lives in `utils/device.py`.
+1. Adapt the single-speaker Persian recognizer with the SURT Base architecture
+   and fixed Persian BPE. Select its checkpoint on validation/dev.
+2. Prepare word-aligned, speaker/source-disjoint Persian mixtures with measured
+   overlap, source references and recipe-compatible targets using FastMSS.
+3. Transfer the selected recognizer into full SURT and fine-tune on Persian
+   mixtures using the pinned Icefall recipe, HEAT assignments and its RNN-T,
+   mask-estimation and encoder-CTC losses.
+4. Evaluate multi-talker Persian transcript quality with ORC-WER and measure
+   stateful streaming behavior, compute RTF, live delivery and endpoint latency.
 
-### Hardware and precision
+The project uses the actual pinned Icefall model-execution path. Generic
+native-export wrappers remain a separate integration scaffold. Reusable audio,
+mixture, Persian text, manifest, state and metric utilities live in
+`src/streaming_asr/`. Training orchestration and experiment pins live in
+`scripts/surt_cv27_phase1/` and `configs/surt_cv27_phase1/`.
 
-Accepted 1C-B evidence uses one Tesla T4, FP32 and the pinned CUDA environment.
-Do not assume multi-GPU availability or enforce an unvalidated FP16 switch.
-Later pilot training must measure its own duration, batch, memory and precision
-budget on Kaggle. Accumulation or mixed precision requires an explicit, validated
-training configuration; small-batch results are not a full-training cost forecast.
+## Kaggle execution
 
-## Existing diagnostic notebooks
-
-These are tools from the English-data/native-export scaffold, not a completed
-Persian adaptation pipeline or the mandatory order after the smoke run.
-
-| Notebook | Purpose / prerequisite |
+| Notebook(s) | Purpose |
 | --- | --- |
-| `english-streaming-asr.ipynb` | Real English source data and controlled mixtures |
-| `notebooks/12_surt_streaming_inference.ipynb` | Asset checks; inference requires a validated compatible native export |
-| `notebooks/13_surt_training_evaluation.ipynb` | Data validation; training needs a real external backend |
-| `notebooks/14_surt_evaluation.ipynb` | Compare complete identical test sets from valid records |
+| 15 | Completed Persian acoustic experiment using the original English model |
+| 16 | Build the fixed Persian BPE |
+| 17 | Historical tokenizer-swap diagnostic |
+| 18, 20 | Single-speaker CV27 adaptation and CTC recovery |
+| 21–28 | RNN-T head transfer and joint recognizer training through epoch 7 |
+| 29–31 | Checkpoint and decoding review, then epoch 8 SpecAugment experiment |
+| [32](notebooks/32_persian_surt_cv27_dev_review_kaggle.ipynb) | Evaluate checkpoints on fresh CV27 dev speakers |
 
-Notebook setup preserves the installed ML stack and records constraints,
-environment and pip freeze. The legacy Icefall smoke uses an isolated Python
-3.12/Torch cu121 environment, separate from the reported Python 3.13/Torch
-cu128 notebook image. See [environment compatibility](docs/KAGGLE_ENVIRONMENT.md).
+The original data/native-export scaffolds are notebooks 11–14. Consult the
+[notebook guide](docs/KAGGLE_NOTEBOOK_GUIDE.md) and the experiment's own pins for
+setup. The phase 1 training configuration uses the isolated pinned Icefall
+stack on Kaggle. Preserve its precision and runtime versions. Local work is
+limited to editing and static inspection. Tests, dependency installation,
+model/audio processing, data acquisition and training follow the authorization
+and execution rules in [AGENTS.md](AGENTS.md).
 
-## Local checks
+## Earlier technical evidence
 
-Heavy model/data processing belongs on Kaggle. The following are reference
-commands for small fixture checks, not instructions to run them automatically;
-the current standing instruction requires explicit authorization before tests:
+The historical feasibility studies provide evidence for strict loading of the
+English Base checkpoint, one Persian mini update and reload, bounded stateful
+streaming, and the pilot data pipeline. The [feasibility record](docs/PERSIAN_SURT_FEASIBILITY.md)
+retains their scope and limitations. The independent English LibriCSS study
+reported ORC-WER of 21.19% on 28 reference-segmented samples using the original
+Base checkpoint. [LibriCSS review](docs/experiments/surt_libricss_eval_review_2026-12-03.md)
 
-```bash
-python3 -m pip install -e '.[dev,audio]'
-python3 -m pytest -q
-python3 scripts/validate_notebooks.py
-python3 -m compileall -q src scripts
-```
+## Reusable Persian mixture preparation (FastMSS)
 
-Historical phase reports and previous environment-change reports are records
-of earlier development, not current implementation instructions. Use the
-[execution matrix](docs/execution_matrix.md),
-[dependency map](docs/phase_dependency_map.md), and
-[feasibility audit](docs/PERSIAN_SURT_FEASIBILITY.md) for current boundaries.
+The December 4, 2026 acoustic experiment generated 240 meetings (about four
+hours of mixtures) from 32 real clips of five speakers, with controlled measured
+word overlap. All meetings completed the original English SURT acoustic
+protocol without numerical failures and without changing model weights. This
+provides the reusable data-generation path for the upcoming overlapped-Persian
+training phase. Source reuse and training-scale data diversity must be recorded.
 
-## Independent Persian acoustic Phase 1 / reusable FastMSS integration
-
-The December 4, 2026 experiment evaluates the **original English SURT Base**
-checkpoint on Persian mixtures, without training or tokenizer changes. This
-implementation has received static source/syntax inspection only. Real CV27
-acquisition, forced alignment, simulation and model inference remain unexecuted
-until the Kaggle workflow supplies evidence. Four-hour production requires the
-user's explicit review of all five successful smoke gates; it never starts
-automatically. Earlier experiments and Persian gate 2 remain unchanged.
-
-- [Repository audit and plan](docs/experiments/persian_acoustic_phase1_audit_2026-12-04.md)
-- [Implementation report and complete change inventory](docs/experiments/persian_acoustic_phase1_report.md)
-- [Independent Kaggle cells, five gates and production review](docs/KAGGLE_PERSIAN_ACOUSTIC_PHASE1_FA.md)
+- [Acoustic experiment and results](docs/experiments/persian_acoustic_phase1_final_review_2026-12-04.md)
+- [Reusable implementation report](docs/experiments/persian_acoustic_phase1_report.md)
+- [Historical Kaggle production runbook](docs/KAGGLE_PERSIAN_ACOUSTIC_PHASE1_FA.md)
 
 Reusable code lives in `src/streaming_asr/simulation/`; the current experiment
 lives separately in `scripts/persian_acoustic/` and
@@ -138,7 +111,7 @@ stack. Both environments must pass dependency checks. Optional RIR/noise assets
 are supplied explicitly; this module never downloads augmentation corpora.
 FastMSS eagerly imports `pyroomacoustics` even for dry mixtures; the pinned
 0.8.6 native extension and pybind11 build dependency are installed in the overlay.
-Its Linux/Python 3.12 build must succeed before the audit gate passes.
+Its Linux/Python 3.12 build is part of the pinned simulator environment.
 
 Input records require a unique `source_id`, `speaker`, finite mono 16kHz WAV
 `audio`, its `audio_sha256`, and an `alignment` containing original/normalized
@@ -168,10 +141,10 @@ receipt = simulate(
 ```
 
 Future callers can change speaker count, duration, HMM parameters, overlap
-boosting and augmentation assets. The Phase 1 caller enforces exactly two
+boosting and augmentation assets. The acoustic experiment caller enforces exactly two
 speakers. Optional aligned speech views retain all words and internal pauses,
 remove only leading/trailing context beyond the supplied padding, and record
-the original source offset without rewriting source WAVs. The Phase 1 caller
+the original source offset without rewriting source WAVs. The acoustic experiment caller
 uses these same views for smoke, calibration and production. Calibrate at the
 production meeting length, including disjoint-seed validation, before generating a larger collection;
 boost factors do not guarantee overlap percentages. Primary overlap is the
@@ -179,7 +152,7 @@ union of aligned word intervals per speaker: `D2/T` over the mixture timeline,
 `D2/A` relative to total speaker activity, and `2*D2/A` for overlapping
 speaker-seconds in two-speaker meetings. Utterance-extent overlap is also recorded.
 
-Phase 1 additionally uses word-boundary fragments with a 1.5-second target to
+The acoustic experiment additionally uses word-boundary fragments with a 1.5-second target to
 reduce turn-duration imbalance between source speakers. Every source word
 belongs to exactly one candidate fragment; a long single word is never cut to
 enforce that target. Internal timing remains unchanged. Receipts retain parent

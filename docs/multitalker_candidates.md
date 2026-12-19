@@ -1,5 +1,7 @@
 # Phase 7 candidate review
 
+> Historical model-selection review from the earlier project scaffold. SURT 2.0 is the selected research model and the Persian fine-tuning pipeline is now in progress. This review records the selection rationale at that time. The current project has no planned comparison with WhisperRT or other ASR systems. See the [roadmap](PERSIAN_SURT_ROADMAP_FA.md).
+
 This review distinguishes architecture-level streaming claims from what this repository can reproduce. “Checkpoint available” means a public release describes model artifacts; it does **not** mean this checkout has downloaded or verified one.
 
 | Candidate | Evidence / implementation | Overlap capability | Streaming classification | Public inference readiness | Decision |

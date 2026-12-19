@@ -1,25 +1,39 @@
-# Active architecture
+# Active architecture — Persian SURT 2.0
+
+The sole ASR research model is SURT 2.0. Training and model execution use the
+pinned Icefall recipe, with a released SURT Base checkpoint as initialization
+and a fixed Persian BPE learned on Common Voice 27.0 train text.
+
+## Model and training path
 
 ```text
-16 kHz mono PCM → sample-indexed chunks → 80-bin log-Mel
-  → dual-path channel masks → shared streaming Zipformer
-  → optional channel-tying layer → stateless predictor + RNN-T joiner
-  → committed text deltas and endpoint events
+Phase 1: clean Persian 16 kHz audio → 80-bin log-Mel → streaming Zipformer
+         → stateless predictor + RNN-T joiner → Persian token sequence
+                        ↓ transfer selected recognizer
+Phase 3: Persian 16 kHz mixture → 80-bin log-Mel → DPRNN feature masks
+         → shared streaming Zipformer → recipe's channel-tying layer
+         → stateless predictor + RNN-T joiner → two Persian transcript streams
 ```
 
-`SURT2StreamingASR` schedules 32-frame advances and retains bounded acoustic
-history. `TorchSURTBackend` composes supplied trained native modules. The
-actual official-checkpoint connection/native exporter and feature parity are
-still missing; this is not a bundled trained recognizer. See the
-[stage2 report](stages/stage2_report.md) for contracts and latency accounting.
+Phase 1 adapts a Base-compatible encoder through CTC before training the
+RNN-T heads and then the joint recognizer. Phase 2 prepares Persian mixtures
+from word-aligned, split-controlled source audio. Phase 3 integrates the
+recognizer into the full SURT model and trains with HEAT reference assignment
+and the recipe's RNN-T and auxiliary losses. Transcript streams can be reused
+across speaker turns. See [training phases](../phases.md) and the
+[CV27 runbook](KAGGLE_SURT_CV27_PHASE1_FA.md).
 
-`StreamingASRPipeline` forwards every chunk to one recognizer. VAD/OSD can be
-observers in independent experiments; they do not route, drop or replay audio.
-WhisperRT is an optional separate comparison.
+## Streaming
 
-The data path is local LibriSpeech → speaker-disjoint source manifests →
-controlled two-source mixtures → portable audio/manifest bundle. Native
-inference writes EvaluationRecord JSONL directly for the evaluator. Actual
-training needs an ExternalSurtTrainingBackend; training checkpoints require a
-validated native export before inference. See the
-[dependency map](phase_dependency_map.md) and [Persian workflow](KAGGLE_WORKFLOW_FA.md).
+The prior 1C-B implementation provides bounded full-model state and
+same-context partition parity evidence for its pinned checkpoint/protocol.
+The fine-tuned Persian full model requires its own state and timing evaluation
+under the [streaming contract](SURT_1CB_STATE_CONTRACT.md).
+`SURT2StreamingASR`, `TorchSURTBackend` and the generic native-export path
+remain integration utilities that require compatible trained modules.
+`StreamingASRPipeline` forwards every chunk to SURT. VAD/OSD diagnostics are
+outside the recognition path. WhisperRT and other ASR-model comparisons are
+outside the research scope.
+
+The [dependency map](phase_dependency_map.md) describes the active training
+and evaluation sequence.

@@ -1,36 +1,29 @@
-# Final claims, validity, and contribution audit
+# Research claims and validity — Persian SURT 2.0
 
-## Claim audit
+Status as of 2026-12-19. Individual experiment reports define the scope of each
+observed result.
 
-| Candidate claim | Status | Reason |
-| --- | --- | --- |
-| A streaming-first architecture is implemented | **IMPLEMENTED** | Timestamped chunks, component state, partial/final outputs, and routing state are code-tested |
-| Streaming OSD works in general | **NOT VERIFIED** | Only a causal heuristic and limited synthetic evidence exist |
-| Adaptive routing improves recognition | **NOT MEASURED** | No comparable final records/checkpoints |
-| Multi-talker ASR improves overlap recognition | **NOT MEASURED** | External SURT decoder/checkpoint absent |
-| Fine-tuning improves multi-talker ASR | **NOT TECHNICALLY SUPPORTED** locally | No exact trainable external recipe |
-| The final system is real-time | **NOT MEASURED** | No final RTF/latency/memory measurement |
-| The system generalizes to real meetings | **NOT MEASURED** | No external evaluation |
-
-## Contribution classification
-
-| Contribution | Classification | Status |
-| --- | --- | --- |
-| Stateful audio/VAD/OSD/routing contracts | ENGINEERING CONTRIBUTION | IMPLEMENTED |
-| Synthetic controlled-overlap generation and provenance | ENGINEERING CONTRIBUTION | IMPLEMENTED |
-| Multi-talker adapter and PI-WER evaluation contract | ENGINEERING CONTRIBUTION | IMPLEMENTED; external model not reproduced |
-| Training feasibility, leakage, collation, checkpoint contract | REPRODUCIBILITY CONTRIBUTION | IMPLEMENTED |
-| Frozen per-example evaluation/reporting protocol | REPRODUCIBILITY CONTRIBUTION | IMPLEMENTED |
-| Measured architectural improvement | EXPERIMENTAL CONTRIBUTION | NOT MEASURED |
-| New ASR/OSD model | RESEARCH CONTRIBUTION | NOT CLAIMED |
+| Claim | Current evidence |
+| --- | --- |
+| Official English SURT Base supports two-branch recognition in the bounded LibriCSS protocol | 28 successful decodes; ORC-WER 341/1,609 (21.19%) in the reviewed reference-segmented protocol. [Report](experiments/surt_libricss_eval_review_2026-12-03.md) |
+| Persian single-speaker adaptation learns useful acoustic/text relationships | CTC and RNN-T training produced varied multi-token outputs and substantial validation WER reduction. Epoch 8 B reached 729/1,577 (46.23%) with greedy decoding on the fixed development sample. [Report](experiments/surt_cv27_rnnt_specaugment_2026-12-18.md) |
+| SpecAugment improves generalization | Provisional evidence from one matched experiment on repeatedly used validation; fresh-dev review pending. [Report](experiments/surt_cv27_rnnt_specaugment_2026-12-18.md) |
+| Persian word-aligned mixtures can be generated and consumed by the SURT recipe | 240-mixture acoustic/numerical experiment using the original English model, with source reuse documented. [Report](experiments/persian_acoustic_phase1_final_review_2026-12-04.md) |
+| Fine-tuned Persian full SURT recognizes overlapping speakers | Planned phase 3–4, with final held-out ORC-WER pending |
+| Persian full-model streaming quality and live system latency | Prior 1C-B bounded-state technical evidence; adapted-checkpoint measurements pending |
+| Generalization to real Persian conversations | Requires independent real overlap data and evaluation |
 
 ## Threats to validity
 
-- **Internal:** unverified external checkpoint/runtime and missing final records prevent comparable-system conclusions.
-- **External:** synthetic two-speaker mixtures do not establish robustness on real conversations or more speakers.
-- **Construct:** channel permutation metrics do not provide speaker identity, diarization, or attribution quality.
-- **Reproducibility:** external model recipes, dependencies, hardware, and data assets must be pinned before full reproduction.
+- Repeated validation use and the limited population of train/development speakers can affect checkpoint selection and apparent generalization.
+- Cross-release speaker identity continuity, completeness of exposure history, reencoded/trimmed duplicates and MP3 integrity need consideration when interpreting independent data claims.
+- Simulated meetings and source reuse affect acoustic diversity and comparability with natural conversations.
+- HEAT branches are reusable across turns. ORC-WER on them evaluates transcription.
+- Computational RTF and live delivery/endpoint latency describe different measurements.
 
 ## Responsible reporting
 
-This artifact contains no personally identifying speaker-enrollment workflow. It must not be represented as a surveillance, diarization, identity, or production-ready system. Results must retain oracle/non-deployable labels and report failures rather than replacing them silently.
+Relate claims to the data, normalization, decoder, metric, revision and measured
+protocol. Follow the [active phases](../phases.md) for the final empirical
+results. The research output is continuous text transcription with up to two
+simultaneous Persian utterances.

@@ -1,62 +1,32 @@
-# Reproducibility guide
+# Reproducibility guide — Persian SURT 2.0
 
-## Reproduction levels
+Use the runbook and pinned config for the specific experiment. The active
+single-speaker pipeline is documented in
+[CV27 Phase 1](KAGGLE_SURT_CV27_PHASE1_FA.md), with evidence in
+[experiment reports](experiments/). Current evidence extends through the RNN-T
+epoch 8 SpecAugment experiment. The full Persian multi-talker checkpoint and
+its final test/streaming results are planned research outputs.
 
-| Level | Command | Meaning | Current status |
-| --- | --- | --- | --- |
-| Code verification | `python3 scripts/reproduce.py --level code` | Core environment import and unit tests | **VERIFIED** in this checkout |
-| Small protocol verification | `python3 scripts/reproduce.py --level small` | Code checks plus Phase 8/9 model-free smoke tests, frozen-evaluation validation, and artifact audit | **VERIFIED** in this checkout |
-| Full research result reproduction | `python3 scripts/reproduce.py --level full` | Runs evaluation from final test records and verified checkpoints | **NOT REPRODUCED**; required assets are absent |
+## To reproduce or resume an experiment
 
-## Installation
+1. Use the full pushed project SHA, pinned Icefall SHA and environment declared by the experiment. Keep Kaggle's existing compatible environment and caches when possible.
+2. Attach the authorized private official CV27 archive, frozen split/manifest receipts, tokenizer and exact parent checkpoint/recovery artifacts required by the chosen runbook.
+3. Record commands, input hashes, seed, normalization, model arguments, optimizer/loss schedules, precision and hardware. Give each attempt its own directory and retain prior outputs.
+4. For training continuation, restore complete model, optimizer, scheduler and RNG states as appropriate to the experiment and verify the applicable parent checkpoint and data hashes. Keep both the selected export and durable resume point.
+5. Save small aggregate logs and reports with a hash index for review. Keep full audio, features, private transcripts and weights in the corresponding private recovery assets. Restore referenced canonical paths in fresh sessions.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install -r requirements.txt
-python3 scripts/check_environment.py
-```
+The [artifact guide](KAGGLE_SURT_ARTIFACTS_FA.md) defines the review and recovery
+bundles. Use [environment compatibility](KAGGLE_ENVIRONMENT.md) for the isolated
+Icefall environment and [dependency freeze](dependency_freeze.md) for dependency
+records. Local work is limited to editing/static inspection and small report
+review. Execution, installation, download and model/audio work belong on
+Kaggle; actual tests and experiments require user authorization.
 
-For a lightweight local approximation of the supplied Kaggle image, use
-`conda env create -f environment.yml` (Python 3.13, NumPy 2.1.3). This does not
-provide a CUDA/model environment. In Kaggle, use the notebook setup through
-`scripts/setup_kaggle.py`; it constrains installed ML versions and saves
-`installed-stack-constraints.txt`, `environment.json` and `pip-freeze.txt`.
-Archive these with each run. The isolated legacy Icefall environment is a
-separate recipe; see [environment compatibility](KAGGLE_ENVIRONMENT.md).
-Optional model/data dependencies are intentionally not installed by the minimal
-environment because external runtimes must be pinned and validated separately.
-See [dependency_freeze.md](dependency_freeze.md) for the declared environment boundaries and executed-environment capture procedure.
+## Final result reproduction
 
-## Inputs required for full reproduction
-
-1. A clean Git revision and an audit manifest.
-2. Phase 3 train/validation/test manifests and referenced audio.
-3. Verified external SURT decoder/checkpoint plus its exact runtime revision.
-4. Verified Persian adaptation checkpoint/tokenizer, transfer report and external training recipe.
-5. Per-example final records at `outputs/predictions/final_records.jsonl` or an explicitly supplied path.
-
-The user-reported synthetic Kaggle smoke is recorded separately in
-`experiments/surt_smoke_2026-11-12.md`; it does not reproduce Persian results.
-See [artifact retention](KAGGLE_SURT_ARTIFACTS_FA.md) for a single-file log archive.
-
-## Commands
-
-```bash
-# Environment and artifact audit
-python3 scripts/check_environment.py --json
-python3 scripts/audit_artifact.py --write
-
-# Tests and model-free smoke paths
-python3 -m pytest -q
-python3 scripts/validate_notebooks.py
-python3 scripts/smoke_test.py --phase 8 --config configs/training.yaml
-python3 scripts/smoke_test.py --phase 9 --config configs/evaluation.yaml
-
-# Validate final protocol, then aggregate actual records
-python3 scripts/evaluate.py --config configs/evaluation.yaml --validate-only
-python3 scripts/evaluate.py --config configs/evaluation.yaml --records outputs/predictions/final_records.jsonl
-python3 scripts/benchmark.py --records outputs/predictions/final_records.jsonl
-```
-
-Notebook files are JSON-validated by the final test suite. Their model/data cells require the same external assets and must not be described as reproduced when those assets are unavailable.
+Preserve the selected Persian full-model checkpoint, recipe and source data
+provenance, Persian BPE/normalization, protected test manifest, decoding and
+streaming settings, private predictions, aggregate integer error/reference
+counts and hardware/timing measurements. The final claims are based on the
+corresponding executed protocols. See [training phases](../phases.md) and
+[research claims](final_claims_audit.md).

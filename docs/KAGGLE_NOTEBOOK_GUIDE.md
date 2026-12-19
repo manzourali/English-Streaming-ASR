@@ -1,18 +1,25 @@
-# Kaggle entry points
+# Kaggle notebook entry points
 
-The current task is Persian language adaptation of SURT 2.0. Follow the
-[roadmap](PERSIAN_SURT_ROADMAP_FA.md) and [immediate next-step prompt](prompts/PERSIAN_SURT_NEXT_STEP.md),
-not the old English scaffold's notebook order.
+Follow the [active fine-tuning phases](../phases.md),
+[CV27 runbook](KAGGLE_SURT_CV27_PHASE1_FA.md) and
+[latest experiment reports](experiments/). Phase 1 single-speaker Persian
+recognizer adaptation is in progress through epoch 8. Notebook 32 implements
+the next fresh-dev review.
 
-The completed synthetic smoke is documented in `KAGGLE_SURT_RUNBOOK.md`.
-The next real-speech baseline should run the pinned upstream recipe directly.
+| Notebooks | Purpose |
+| --- | --- |
+| 11–14 | Earlier English data and native-export diagnostic scaffolds |
+| 15 | Persian word-aligned acoustic mixture experiment with the English Base checkpoint |
+| 16 | Standalone CV27 Persian BPE training with embedded tokenizer sources |
+| 17 | Earlier tokenizer-swap diagnostic |
+| 18, 20 | CV27 initial single-speaker adaptation and CTC recovery |
+| 21 | Train RNN-T heads with the adapted encoder frozen |
+| 22–28 | Joint recognizer training, epochs 1–7 |
+| 29–30 | Paired checkpoint and decoding evaluation |
+| 31 | Controlled epoch 8 SpecAugment experiment |
+| [32](../notebooks/32_persian_surt_cv27_dev_review_kaggle.ipynb) | Evaluate four weights on fresh CV27 dev speakers |
 
-Four diagnostic notebooks remain: the root English data notebook, 12 (native
-export checks/inference), 13 (external-backend training scaffold) and 14
-(record evaluation). They do not implement Persian adaptation. Their setup
-uses `scripts/setup_kaggle.py` with installed-stack constraints and saves
-`environment.json` and `pip-freeze.txt`.
-
+Use the pins of the relevant experiment, preserve the prior run/cache and
+restore the complete private checkpoint when continuing training.
 See [environment compatibility](KAGGLE_ENVIRONMENT.md) and
-[log archive/retention](KAGGLE_SURT_ARTIFACTS_FA.md). The old independent
-single-stream baseline notebook and retired router code have been removed.
+[artifact retention](KAGGLE_SURT_ARTIFACTS_FA.md).

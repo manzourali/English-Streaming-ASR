@@ -1,26 +1,12 @@
-# Future work
+# Remaining research work — Persian SURT 2.0
 
-## Model
+As of 2026-12-19:
 
-- Verify a pinned native-streaming SURT 2.0 runtime and checkpoint; compare it against the existing low-latency wrapper.
-- Evaluate stronger causal multi-talker decoders without changing the reported Phase 10 artifact retroactively.
+1. Review the epoch 8 weights on fresh CV27 development speakers using Notebook 32 and select the subsequent single-speaker training/checkpoint plan from those results.
+2. Prepare word-aligned Persian overlap mixtures with documented source splits, actual overlap, source diversity and recipe-required training targets.
+3. Transfer the selected Persian recognizer into full SURT and fine-tune the two-branch model on Persian mixtures using the native Icefall recipe. Retain the selected checkpoint and resumable training state.
+4. Evaluate independent Persian multi-talker ORC-WER, single-speaker WER/CER, overlap conditions and incremental streaming behavior. Measure RTF, live delivery and endpoint latency under the recorded configuration.
+5. Assemble reproducible model/config references, training and evaluation results, and limitations for the thesis.
 
-## Data
-
-- Run the frozen synthetic Phase 3 test protocol with source-disjoint speakers.
-- Add separately reported real-world English overlap evaluation after license, preprocessing, and annotation checks.
-- Investigate more speakers and acoustic conditions only as a new experiment protocol.
-
-## OSD and routing
-
-- Replace the heuristic OSD only in a separately versioned experiment.
-- Evaluate uncertainty-aware or cost-aware routing against the Phase 6 baseline.
-
-## Training
-
-- Install a version-pinned Icefall/SURT recipe and verify its tokenizer, loss, checkpoint resume, and native streaming behavior.
-- Explore PEFT only after exact model modules and a stable full-training baseline are verified.
-
-## Deployment
-
-- Measure CPU and GPU resource use, microphone ingestion, long-session state behavior, and failure recovery under controlled deployment conditions.
+The [active phases](../phases.md) and [detailed roadmap](PERSIAN_SURT_ROADMAP_FA.md)
+contain the project sequence and evidence links.

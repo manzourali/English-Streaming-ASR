@@ -1,11 +1,18 @@
-# Persian SURT feasibility — current evidence and open gates
+# Persian SURT feasibility — historical evidence
 
-Updated 2026-12-02. The current research target is Persian language adaptation
-of SURT 2.0 for streaming transcription with up to two simultaneous
-utterances. The model's two transcript branches are reusable across speaker
-turns. The [roadmap](PERSIAN_SURT_ROADMAP_FA.md) and
-[stage prompts](prompts/PERSIAN_SURT_FOLLOWUPS.md) define the next gated work.
-Stages 1A, 1B and technical 1C are accepted. Stage 2 data/audio/tokenizer execution is verified from the `pilot2-20261202-b` review bundle: seven hashes match, Kaggle contract tests passed, 64 clips/eight speakers and 265.272 measured seconds were prepared. Its formal gate remains OPEN with five identified evidence blockers. See the [stage 2 review and project decision](experiments/surt_pilot_2_review_2026-12-02.md).
+> Historical record through 2026-12-02. As of 2026-12-19, the initial
+> feasibility phase has concluded by decision of the researcher and academic
+> supervisor. Historical gates are retired from the active project plan. The
+> evidence and scope of each run below remain as recorded. Current work is
+> single-speaker Persian fine-tuning, documented in the [training phases](../phases.md),
+> [roadmap](PERSIAN_SURT_ROADMAP_FA.md) and [CV27 runbook](KAGGLE_SURT_CV27_PHASE1_FA.md).
+
+Stages 1A, 1B and technical 1C were accepted under their respective protocols.
+Stage 2 data/audio/tokenizer execution was verified from the `pilot2-20261202-b`
+review bundle: seven hashes matched, Kaggle contract tests passed, and 64
+clips/eight speakers and 265.272 seconds were prepared. Five data-evidence
+limitations were outstanding at the time of review. See the
+[stage 2 report](experiments/surt_pilot_2_review_2026-12-02.md).
 
 ## What passed
 
@@ -66,28 +73,27 @@ checkpoint. Most new vocabulary rows were newly initialized in 1B. Outputs
 «ست» and «ویی» are compatible with this minimal training; they establish neither
 useful Persian recognition nor the impossibility of successful adaptation.
 
-## What has not passed
+## Limitations recorded during initial feasibility
 
-| Gate | Remaining evidence |
+| Topic | Evidence outstanding at the time |
 | --- | --- |
 | Useful Persian recognition | Controlled adaptation beyond the accepted one-step mini; coverage and independent quality evidence |
 | Live deployment and long-conversation quality | Technical bounded streaming passed; measured microphone/network/endpoint latency and real long-conversation evaluation remain |
 | Training-scale resource feasibility | 1C-A short-batch resource probe and 1C-B inference measured; pilot-training and larger-scale costs still need evidence |
 | Thesis quality | Controlled data simulation/adaptation and held-out ORC-WER, not tone WER |
 
-**Decision: technical execution has sufficient evidence to inform engineering project planning; formal stage 2 acceptance and Persian quality/cost feasibility remain open.** Stopping initial feasibility at stage 2 is a project-planning boundary, not proof of learned accuracy. The user wants planning after stage 2 completion; do not silently treat successful cells as formal acceptance.
-The technical streaming gate is closed as accepted under its same-context B=1
-protocol; the overall Persian quality/cost feasibility decision remains open.
+The technical results supported engineering planning in the tested protocols.
+The quality, deployment and training-cost questions above were outstanding during
+initial feasibility. The active project now investigates these through the
+training and evaluation phases in the [roadmap](PERSIAN_SURT_ROADMAP_FA.md).
 
-## Existing scaffold and limits
+## Scaffold at the time of the feasibility review
 
 The package contains audio streaming, features, two-source mixture manifests,
 validation, a generic training/backend interface, optional Persian text/BPE
 utilities, and native TorchScript composition for externally supplied exports.
 It does not itself supply the trained model, full pruned-RNN-T training recipe,
-Persian language adaptation or compatible native exporter. Use the pinned
-upstream Icefall recipe for the next baseline/model work; lack of a local
-native export must not block the real-English gate.
+Persian language adaptation or compatible native exporter. The study selected the pinned upstream Icefall recipe for subsequent model work.
 
 The existing `icefall_adapter` exports metadata, not validated recipe features
 and clean-source mask targets. `train_asr.py --validate-only` validates records
@@ -125,7 +131,7 @@ explicit validated input adaptation is needed beyond simple clip mixtures.
 Source selection, augmentation budget and test data must be controlled when
 comparing simulators. See the [roadmap sources](PERSIAN_SURT_ROADMAP_FA.md).
 
-## Stage 2 result and next decision
+## Historical stage 2 result and unresolved data limitations
 
 The user reports cell 5 success for `pilot2-20261202-b`. Locally inspected cell 6
 logs show 32 train sentences, a frozen 512-piece BPE and unknown counts of
@@ -148,7 +154,7 @@ The original small JSON evidence is retained under
 `docs/experiments/evidence/pilot2-20261202-b/`. Private audio/manifest contents
 and PRIVATE restart restoration have not been independently reviewed here.
 
-The five exact OPEN blockers are MP3 source integrity, cross-release speaker-ID
+The five outstanding data limitations in the December 2 review were MP3 source integrity, cross-release speaker-ID
 continuity, completeness of exposure history, reencoded/trimmed duplicates and
 historical transfer accounting. The last is a lower-bound accounting limitation,
 not proof of data corruption or leakage. The others cannot be silently waived
@@ -156,13 +162,6 @@ for an independent test claim. `status.json` is the initialization snapshot;
 its obsolete pending text must not replace final summaries/result.json.
 
 See the [stage 2 review](experiments/surt_pilot_2_review_2026-12-02.md) for log
-hashes, evidence limits and the decision sequence. First review the remaining
-stage 2 evidence; then finalize scope, acceptance metrics, validation-only
-selection, bounded training budget, vocabulary transfer and data supply in a
-project kickoff plan. No numeric quality or full-training cost guarantee follows
-from these data. Later adaptation/evaluation can be project work rather than
-an unbounded extension of the initial feasibility phase.
-
-No stage 3 mixtures, FastMSS or new acoustic-model training has started. Full
-corpus download remains abandoned in the current scope. Local work remains
-source/report inspection only; execution, tests and audio processing are Kaggle-only.
+hashes and the original review. These data limitations inform the interpretation
+of independence and reproducibility in current experiments. The current training
+corpus, checkpoint history and next action are documented in the [roadmap](PERSIAN_SURT_ROADMAP_FA.md).
