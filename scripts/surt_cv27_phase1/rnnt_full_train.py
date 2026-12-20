@@ -360,6 +360,9 @@ def train_interval(model, opts, frontend, batches, lookup, plan, report, deadlin
     if augment:
         cfg = spec["specaugment_ab"]
         mask_rng = random.Random(plan["seed"] + cfg["seed_offset"])
+    if "speed" in spec:
+        speed_rng = random.Random(plan["seed"] + spec["speed"]["seed_offset"])
+        speed_counts = Counter()
     totals, peak, seen = Counter(), 0., 0
     started = time.monotonic()
     initial = report["optimizer_steps"]
@@ -368,7 +371,11 @@ def train_interval(model, opts, frontend, batches, lookup, plan, report, deadlin
         records = [lookup[c.id] for c in batch]
         if sum(r["duration_seconds"] for r in records) > limit + 1e-6:
             raise ValueError("Batch exceeds the duration budget")
-        x, lens = frontend.batch(records)
+        if "speed" in spec:
+            x, lens, factors = frontend.training_batch(records, speed_rng, limit)
+            speed_counts.update(factors)
+        else:
+            x, lens = frontend.batch(records)
         if augment:
             if any(r["split"] != "train" for r in records):
                 raise ValueError("Only training records can be masked")
@@ -421,6 +428,8 @@ def train_interval(model, opts, frontend, batches, lookup, plan, report, deadlin
                 peak_gradient_norm=peak, lr={k: opt.param_groups[0]["lr"] for k, (opt, _) in opts.items()})
     if "arm" in report:
         result["specaugment_clips"] = seen if augment else 0
+    if "speed" in spec:
+        result["speed_tenths"] = {str(k): v for k, v in speed_counts.items()}
     return result
 
 
@@ -540,11 +549,16 @@ def run(args, report, start):
     if "fbank" in spec:
         import rnnt_fbank
         sources.append(Path(rnnt_fbank.__file__))
+    if "speed" in spec:
+        import speed_review
+        sources.extend(speed_review.sources(args.out))
     identity = dict(prior["identity"], source_hashes={p.name: sha(p) for p in sources},
                     parent_report_sha256=spec["report_sha256"], parent_checkpoint_sha256=spec["checkpoint_sha256"],
                     train_sha256=spec["full_train_sha256"])
     if args.arm:
         identity["specaugment_arm"] = report["arm"] = args.arm
+    if "speed" in spec:
+        identity["speed_arm"] = report["arm"] = "C"
     baseline = prior["history"][-1]
     first = dict(interval=0, step=spec["start_step"], cumulative_clips=0,
                  validation=baseline["validation"], checkpoint=baseline["checkpoint"])
@@ -570,7 +584,9 @@ def run(args, report, start):
     report["resumed_step"] = last["step"]
     print(f"Verified inputs | {len(train)} train | {len(validation)} validation | steps {last['step']} to {plans[-1]['step']}",
           flush=True)
-    if "fbank" in spec:
+    if "speed" in spec:
+        clips, frontend, panel = speed_review.prepare(args, report, train, validation)
+    elif "fbank" in spec:
         clips, frontend = rnnt_fbank.prepare(args, train, validation, report)
     else:
         required = [lookup[c.id] for part in parts[completed:] for batch in part for c in batch] + validation
@@ -683,6 +699,8 @@ def run(args, report, start):
                   peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated())
     print("Exporting the selected recognizer and packing private recovery", flush=True)
     finish(args, recipe, report, prior, parent, sources)
+    if "speed" in spec and report["status"] == "complete":
+        speed_review.compare(out, report, model, recipe, frontend, sp, panel, deadline)
 
 
 def main():
@@ -694,10 +712,13 @@ def main():
         parser.add_argument("--" + name, type=Path, required=name not in ("train", "resume-dir", "archive"))
     parser.add_argument("--authorized", action="store_true")
     parser.add_argument("--arm", choices=("A", "B"))
+    parser.add_argument("--dev-dir", type=Path)
     args = parser.parse_args()
     if not args.authorized or not Path("/kaggle/input").is_dir():
         parser.error("Use the authorized private Kaggle cell only")
     spec = read(args.policy)
+    if "speed" in spec and (not args.dev_dir or args.cache or args.arm or "fbank" in spec):
+        parser.error("Speed training requires the raw archive and the saved development directory")
     if ("specaugment_ab" in spec) != bool(args.arm):
         parser.error("Use --arm A or B only with a paired SpecAugment policy")
     if not spec.get("fbank", {}).get("ready_sha256") and args.archive is None:

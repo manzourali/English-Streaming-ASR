@@ -216,7 +216,7 @@ def models_for(roots, reports, recipe, spec):
     return models, checkpoints
 
 
-def difference(groups, scores, old, spec):
+def difference(groups, scores, old, spec, new="B"):
     units = [groups[k] for k in sorted(groups)]
     rng = random.Random(spec["seed"])
     samples = []
@@ -225,7 +225,7 @@ def difference(groups, scores, old, spec):
         samples.append(100*sum(d for d, _ in draw)/sum(n for _, n in draw))
     samples.sort()
     n = len(samples)
-    return dict(delta_wer_pp=100*(scores["B"]["wer"]-scores[old]["wer"]),
+    return dict(delta_wer_pp=100*(scores[new]["wer"]-scores[old]["wer"]),
                 percentile_95_pp=[samples[int(.025*n)-1], samples[int(.975*n)-1]],
                 speakers=paired.changes(d for d, _ in units))
 
