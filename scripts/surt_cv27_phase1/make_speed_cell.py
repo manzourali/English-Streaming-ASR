@@ -64,33 +64,43 @@ SPEED_OUTPUT = start_speed_trial()
 '''
 
 
-def stage():
-    header = HEADER[:HEADER.index('INCLUDE_PERSONAL=')] + 'BASE=/kaggle/working/surt-cv27-phase1/speed-trials\n'
+def stage(expanded=False):
+    base = "rnnt-expanded" if expanded else "speed-trials"
+    prefix = "epoch-${EPOCH_TAG}" if expanded else "speed-C"
+    header = HEADER[:HEADER.index('INCLUDE_PERSONAL=')] + f'BASE=/kaggle/working/surt-cv27-phase1/{base}\n'
     header += HEADER[HEADER.index('mkdir -p'):]
-    header = header.replace("beam4.XXXXXX", "speed-C.XXXXXX").replace("Notebook 30", "Notebook 32")
+    header = header.replace("beam4.XXXXXX", prefix + ".XXXXXX").replace("Notebook 30", "Notebook 32")
     header = header.replace('    SETTINGS=/tmp/surt-cv27-review30.env', '''    SETTINGS=/tmp/surt-cv27-dev32.env
     if [[ ! -r "$SETTINGS" ]]; then SETTINGS=/tmp/surt-cv27-spec31.env; fi
     if [[ ! -r "$SETTINGS" ]]; then SETTINGS=/tmp/surt-cv27-review30.env; fi''')
     header = header.replace('    [[ "$INCLUDE_PERSONAL" == 0 || "$INCLUDE_PERSONAL" == 1 ]]', '''    CLIPS="$OUT/PRIVATE-raw"
     args=(--dev-dir "$DEV_INPUT")
     if [[ -n "$RESUME_DIR" ]]; then args+=(--resume-dir "$RESUME_DIR"); fi''')
+    if expanded:
+        header += '''    args+=(--candidate-dir "$CANDIDATE_INPUT" --expanded-epoch "$PASS_NUMBER")
+    if [[ -n "$PREVIOUS_INPUT" ]]; then args+=(--previous-dir "$PREVIOUS_INPUT"); fi
+'''
     yield header.replace("__PROJECT_SHA__", json.loads(POLICY.read_bytes())["training_project_sha"])
-    paths = [CONFIG] + [HERE / name for name in (
+    config = CONFIG.with_name("rnnt_expanded.json") if expanded else CONFIG
+    config_name = config.name if expanded else "rnnt_epoch8.json"
+    paths = [config] + [HERE / name for name in (
         "pilot_output_audit.py", "ctc_control.py", "ctc_continue.py", "ctc_full_train.py",
         "rnnt_transfer.py", "rnnt_full_train.py", "speed_review.py", "dev_review.py",
         "paired_review.py", "rnnt_fbank.py")]
+    if expanded:
+        paths.append(HERE / "expanded_train.py")
     for path in paths:
         body = path.read_bytes()
         if not body.endswith(b"\n") or b"CV27_END_SOURCE" in body:
             raise ValueError(f"Check file before embedding {path}")
-        name = "rnnt_epoch8.json" if path == CONFIG else path.name
+        name = config_name if path == config else path.name
         yield f"""    cat > "$OUT/{name}" <<'CV27_END_SOURCE'
 {body.decode('ascii')}CV27_END_SOURCE
     printf '%s  %s\\n' '{hashlib.sha256(body).hexdigest()}' "$OUT/{name}" | sha256sum --check
 """
-    yield (FOOTER.replace("__CONFIG__", "rnnt_epoch8.json").replace("__MODE__", "speed34")
+    yield (FOOTER.replace("__CONFIG__", config_name).replace("__MODE__", "expanded35" if expanded else "speed34")
            .replace("__ARCHIVE__", '--archive "$CV_ARCHIVE" ').replace("__TRAIN__", "")
-           .replace("__LOG__", "speed-trial.log"))
+           .replace("__LOG__", "expanded-train.log" if expanded else "speed-trial.log"))
 
 
 if __name__ == "__main__":

@@ -63,6 +63,8 @@ def recover(source, files):
 
 
 def parent_report(spec):
+    if spec.get("expanded_epoch", 1) > 1:
+        return "rnnt-expanded.json"
     epoch = spec.get("encoder_epoch", 0)
     if not epoch:
         return transfer.REPORT
@@ -187,6 +189,13 @@ def schedule(train, policy, spec):
         raise ValueError("Unexpected full-train schedule")
     n = spec["first_check_updates"]
     parts = [parts[0][:n], parts[0][n:], *parts[1:]]
+    if "control_boundaries" in spec:
+        # Match A's RNG restart points and update count before finishing the larger pass.
+        batches = [batch for part in parts for batch in part]
+        cuts = [0] + [step - spec["start_step"] for step in spec["control_boundaries"]] + [len(batches)]
+        if (cuts != sorted(set(cuts)) or spec["control_boundaries"][-1] != spec["expansion"]["matched_step"]):
+            raise ValueError("Cannot match the control before the end of the expanded pass")
+        parts = [batches[a:b] for a, b in zip(cuts, cuts[1:])]
     plan, step, seen = [], spec["start_step"], 0
     for i, batches in enumerate(parts, 1):
         ids = [[cut.id for cut in batch] for batch in batches]
@@ -196,6 +205,13 @@ def schedule(train, policy, spec):
         seen += count
         plan.append(dict(interval=i, step=step, train_clips=count, cumulative_clips=seen,
                          seed=policy["seed"] + 10000 * i + spec["head_epoch"], batch_order_sha256=digest))
+    if "expansion" in spec:
+        extra = {r["source_id"] for r in train if r.get("origin") == "validated.tsv"}
+        added, seconds = 0, 0.
+        for item, piece in zip(plan, parts, strict=True):
+            added += sum(c.id in extra for batch in piece for c in batch)
+            seconds += sum(c.duration for batch in piece for c in batch)
+            item.update(cumulative_added_clips=added, cumulative_audio_seconds=seconds)
     return plan, parts
 
 
@@ -440,6 +456,13 @@ def save(out, model, recipe, opts, entry, identity):
                  validation=entry["validation"], optimizer=opts["head"][0].state_dict(),
                  scheduler=opts["head"][1].state_dict(), encoder_optimizer=opts["encoder"][0].state_dict(),
                  encoder_scheduler=opts["encoder"][1].state_dict())
+    if "expanded_epoch" in identity:
+        import numpy as np
+        kind, keys, position, has_gauss, cached = np.random.get_state()
+        # The next interval has its own fixed seed. Preserve boundary states for inspection.
+        state["rng"] = dict(python=random.getstate(), torch_cpu=torch.get_rng_state(),
+                            torch_cuda=torch.cuda.get_rng_state_all(),
+                            numpy=(kind, keys.tolist(), position, has_gauss, cached))
     atomic(path, lambda stream: torch.save(state, stream))
     saved = load_state(path, identity)
     strict(recipe.single(), saved["model"])
@@ -461,7 +484,10 @@ def resume(folder, out, report):
             or any(any(e[k] != v for k, v in p.items())
                    for e, p in zip(history[1:], report["plan"][:n], strict=True))):
         raise ValueError("Resume receipt does not match this run or requires review")
-    for e in (selected(report, history), history[-1]):
+    required = [selected(report, history), history[-1]]
+    if "control_boundaries" in report["policy"]:
+        required.extend(e for e in history if e["step"] == report["policy"]["expansion"]["matched_step"])
+    for e in required:
         if not e["interval"]:
             continue
         path = transfer.checkpoint_path(folder, e)
@@ -508,6 +534,12 @@ def finish(args, recipe, report, prior, parent, sources):
                                 out / f"progress-{last['interval']:02}.json")}
     files.update({"source/" + p.name: p for p in sources})
     files.update({"tokenizer/" + name: FA / name for name in ("bpe.model", "tokens.txt")})
+    if "expansion" in report["policy"]:
+        files["PRIVATE-expanded.jsonl"] = out / "PRIVATE-expanded.jsonl"
+        files["validated-candidates.json"] = args.candidate_dir / "validated-candidates.json"
+        for entry in report["history"][1:]:
+            if entry["step"] == report["policy"]["expansion"]["matched_step"]:
+                files[entry["checkpoint"]["file"]] = transfer.checkpoint_path(out, entry)
     parent_name = parent_report(report["policy"])
     if report["selected_parent"] and "winner_origin" in report["policy"]:
         origin = report["policy"]["winner_origin"]["report"]
@@ -543,7 +575,7 @@ def run(args, report, start):
             raise ValueError("Mount the reviewed epoch 4 PRIVATE-fbank folder and use its pinned digest")
     limit = spec.get("max_batch_seconds", policy["max_batch_seconds"])
     spec["encoder_start"] = prior["identity"]["ctc_step"]
-    plans, parts = schedule(train, dict(policy, max_batch_seconds=limit), spec)
+    monitor_pool = train
     sources = [args.policy, Path(__file__), Path(full.__file__), Path(full.continuation.__file__),
                Path(ctc.__file__), Path(pilot.__file__), Path(transfer.__file__)]
     if "fbank" in spec:
@@ -552,6 +584,14 @@ def run(args, report, start):
     if "speed" in spec:
         import speed_review
         sources.extend(speed_review.sources(args.out))
+    if "expansion" in spec:
+        import expanded_train
+        import speed_review
+        sources.extend([Path(expanded_train.__file__), *speed_review.sources(out)])
+        train, report["expansion"] = expanded_train.cohort(args, spec, train, validation, sp)
+        lookup = {r["source_id"]: r for r in train}
+        prior, panel = expanded_train.prepare(args, spec, prior, parent, train, validation, sources, copy_verified)
+    plans, parts = schedule(train, dict(policy, max_batch_seconds=limit), spec)
     identity = dict(prior["identity"], source_hashes={p.name: sha(p) for p in sources},
                     parent_report_sha256=spec["report_sha256"], parent_checkpoint_sha256=spec["checkpoint_sha256"],
                     train_sha256=spec["full_train_sha256"])
@@ -559,6 +599,9 @@ def run(args, report, start):
         identity["specaugment_arm"] = report["arm"] = args.arm
     if "speed" in spec:
         identity["speed_arm"] = report["arm"] = "C"
+    if "expansion" in spec:
+        identity.update(expanded_epoch=args.expanded_epoch, official_train_sha256=spec["official_train_sha256"],
+                        candidate_manifest_sha256=spec["expansion"]["candidate_manifest_sha256"])
     baseline = prior["history"][-1]
     first = dict(interval=0, step=spec["start_step"], cumulative_clips=0,
                  validation=baseline["validation"], checkpoint=baseline["checkpoint"])
@@ -567,8 +610,10 @@ def run(args, report, start):
                             limitations=prior["data"]["limitations"]), quality_gate=receipt["quality_gate"],
                   history=[first], plan=plans, optimizer_steps=spec["start_step"], durable_step=spec["start_step"],
                   full_train_clips=0, resume_attempt=None, collapse_guard=False, full_epoch_complete=False)
-    if "best_step" in spec:
-        previous_best = previous_winner(prior)
+    if "expansion" in spec:
+        report["data"].update(official_train=report["data"]["train"], train=report["expansion"]["combined"])
+    if "best_step" in spec or "expansion" in spec:
+        previous_best = baseline if "expansion" in spec else previous_winner(prior)
         report["previous_best"] = dict(interval=0, step=previous_best["step"],
                                        validation=previous_best["validation"], checkpoint=previous_best["checkpoint"])
         sizes = Counter(len(batch) for part in parts for batch in part)
@@ -584,7 +629,9 @@ def run(args, report, start):
     report["resumed_step"] = last["step"]
     print(f"Verified inputs | {len(train)} train | {len(validation)} validation | steps {last['step']} to {plans[-1]['step']}",
           flush=True)
-    if "speed" in spec:
+    if "expansion" in spec:
+        clips, frontend = expanded_train.audio(args, report, train, validation, panel)
+    elif "speed" in spec:
         clips, frontend, panel = speed_review.prepare(args, report, train, validation)
     elif "fbank" in spec:
         clips, frontend = rnnt_fbank.prepare(args, train, validation, report)
@@ -608,12 +655,14 @@ def run(args, report, start):
     monitor = []
     if "monitor_train_clips" in spec:
         # A fixed in-sample diagnostic, independent of sampler order and validation ranking.
-        monitor = sorted(train, key=lambda row: hashlib.sha256(
+        monitor = sorted(monitor_pool, key=lambda row: hashlib.sha256(
             f'{identity["seed"]}:rnnt-train-monitor:{row["source_id"]}'.encode()).digest()
         )[:spec["monitor_train_clips"]]
         if len(monitor) != spec["monitor_train_clips"] or any(r["split"] != "train" for r in monitor):
             raise ValueError("Invalid train monitor sample")
         digest = hashlib.sha256("\n".join(r["source_id"] for r in monitor).encode()).hexdigest()
+        if "expansion" in spec and digest != panel[3]["train_monitor"]["sample_sha256"]:
+            raise ValueError("The fixed original train monitor changed")
         report["train_monitor"] = dict(clips=len(monitor), sample_sha256=digest, by_step={})
         if completed:
             previous = read(args.resume_dir / f"progress-{completed:02}.json")["train_monitor"]
@@ -701,6 +750,8 @@ def run(args, report, start):
     finish(args, recipe, report, prior, parent, sources)
     if "speed" in spec and report["status"] == "complete":
         speed_review.compare(out, report, model, recipe, frontend, sp, panel, deadline)
+    if "expansion" in spec and report["status"] == "complete":
+        expanded_train.review(out, report, model, recipe, frontend, sp, panel, deadline, set_counts, start)
 
 
 def main():
@@ -713,6 +764,9 @@ def main():
     parser.add_argument("--authorized", action="store_true")
     parser.add_argument("--arm", choices=("A", "B"))
     parser.add_argument("--dev-dir", type=Path)
+    parser.add_argument("--candidate-dir", type=Path)
+    parser.add_argument("--previous-dir", type=Path)
+    parser.add_argument("--expanded-epoch", type=int)
     args = parser.parse_args()
     if not args.authorized or not Path("/kaggle/input").is_dir():
         parser.error("Use the authorized private Kaggle cell only")
@@ -726,6 +780,12 @@ def main():
     epoch = spec.get("encoder_epoch", 0) + 1
     if epoch > 1:
         REPORT, BUNDLE = f"rnnt-epoch{epoch}.json", f"PRIVATE-rnnt-epoch{epoch}-recovery.tar.gz"
+    if "expansion" in spec:
+        import expanded_train
+        if (not args.dev_dir or not args.candidate_dir or not args.expanded_epoch or args.expanded_epoch < 1
+                or bool(args.previous_dir) != (args.expanded_epoch > 1) or args.cache or args.arm or "speed" in spec):
+            parser.error("Expected expanded inputs and exactly one preceding run after the first pass")
+        REPORT, BUNDLE = expanded_train.REPORT, expanded_train.BUNDLE
     report = dict(scope="cv27_single_talker_rnnt_full_train", attempt=args.out.name, test_scored=False,
                   status="running", quality_gate="OPEN")
     start = time.monotonic()

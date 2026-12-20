@@ -79,16 +79,7 @@ def prepare(args, report, train, validation):
             or control["history"][-1]["checkpoint"]["sha256"] != dev["checkpoints"]["A_final"]["sha256"]
             or dev["scorer"] != report["scorer"] or dev["test_scored"] or cfg["tenths"] != [9, 10, 11]):
         raise ValueError("Unexpected control, schedule or scoring protocol")
-    panel = rows(verify(args.dev_dir / "PRIVATE-dev.jsonl", dev["manifest_sha256"]))
-    saved = rows(verify(args.dev_dir / "PRIVATE-dev-predictions.jsonl", cfg["predictions_sha256"]))
-    if (len(panel) != dev["data"]["clips"] or len(panel) != len(saved)
-            or len({r["source_id"] for r in panel}) != len(panel)
-            or any(r["split"] != "validation" or r["source_id"] != s["source_id"]
-                   or r["text_normalized"] != s["reference"] for r, s in zip(panel, saved, strict=True))):
-        raise ValueError("The fixed dev panel or references changed")
-    for key in KEYS:
-        if {r[key] for r in panel} & {r[key] for r in train + validation}:
-            raise ValueError(f"Unexpected dev overlap by {key}")
+    panel, saved = fixed_panel(args.dev_dir, dev, cfg, train, validation)
     if rnnt_fbank.available(args.out, cfg["working_bytes"]) < 7 * 2**30:
         raise OSError("Keep at least 7 GiB free after parent staging. Use read-only inputs in a fresh session.")
     print("Verifying CV27 and extracting train, validation and dev audio for C", flush=True)
@@ -98,6 +89,20 @@ def prepare(args, report, train, validation):
         raise OSError("Insufficient checkpoint reserve after staging audio")
     frontend = SpeedFrontend(clips, cfg["tenths"])
     return clips, frontend, (dev, panel, saved, control)
+
+
+def fixed_panel(folder, dev, cfg, train, validation):
+    panel = rows(verify(folder / "PRIVATE-dev.jsonl", dev["manifest_sha256"]))
+    saved = rows(verify(folder / "PRIVATE-dev-predictions.jsonl", cfg["predictions_sha256"]))
+    if (len(panel) != dev["data"]["clips"] or len(panel) != len(saved)
+            or len({r["source_id"] for r in panel}) != len(panel)
+            or any(r["split"] != "validation" or r["source_id"] != s["source_id"]
+                   or r["text_normalized"] != s["reference"] for r, s in zip(panel, saved, strict=True))):
+        raise ValueError("The fixed dev panel or references changed")
+    for key in KEYS:
+        if {r[key] for r in panel} & {r[key] for r in train + validation}:
+            raise ValueError(f"Unexpected dev overlap by {key}")
+    return panel, saved
 
 
 @torch.no_grad()
@@ -113,10 +118,27 @@ def compare(out, report, model, recipe, frontend, sp, panel, deadline):
         factors.update(entry["speed_tenths"])
     if sum(factors.values()) != report["full_train_clips"] or not factors["9"] or not factors["11"]:
         raise ValueError("Incomplete speed coverage")
-    print("Validating step 79386 on the clean 2048-clip panel against saved A and parent", flush=True)
+    scores, deltas, private, elapsed = score_panel(
+        model, recipe, frontend, sp, dev, clips, saved, deadline, "C", report["durable_step"])
+    path = out / "PRIVATE-speed-dev.jsonl"
+    write_rows(path, private)
+    target = out / "speed-review.json"
+    write(target, dict(attempt=out.name, control=dev["attempt"], data=dev["data"],
+                       scorer=report["scorer"], speed_tenths=factors, results=scores, comparisons=deltas,
+                       validation=history[-1]["validation"], selected_step=report["selected_step"],
+                       final_step=report["durable_step"], final_sha256=history[-1]["checkpoint"]["sha256"],
+                       training=read(out / "bundle-index.json"), predictions_sha256=sha(path),
+                       bootstrap_repeats=dev["policy"]["bootstrap_repeats"], seed=dev["policy"]["seed"],
+                       evaluation_seconds=elapsed, limitations=dev["limitations"], test_scored=False))
+    print("Share only speed-review.json and rnnt-epoch8.json from", out, flush=True)
+
+
+@torch.no_grad()
+def score_panel(model, recipe, frontend, sp, dev, clips, saved, deadline, arm, current_step):
+    print(f"Validating step {current_step} on the clean {len(clips)}-clip panel against saved A and parent", flush=True)
     started = time.monotonic()
     model.eval()
-    totals = {name: Counter() for name in ("A_final", "parent", "C")}
+    totals = {name: Counter() for name in ("A_final", "parent", arm)}
     groups = {name: defaultdict(lambda: [0, 0]) for name in ("A_final", "parent")}
     private = []
     for i, (row, old) in enumerate(zip(clips, saved, strict=True), 1):
@@ -131,7 +153,7 @@ def compare(out, report, model, recipe, frontend, sp, panel, deadline):
         private.append(dict(source_id=row["source_id"], reference=ref, hypothesis=hyp, ids=ids))
         errors = {}
         for name, counts in totals.items():
-            text = hyp if name == "C" else old["hypotheses"][name]
+            text = hyp if name == arm else old["hypotheses"][name]
             words = paired_review.edits(ref, text)
             chars = ctc.error_counts(ref, text)
             counts.update(words)
@@ -140,7 +162,7 @@ def compare(out, report, model, recipe, frontend, sp, panel, deadline):
             errors[name] = words["word_errors"]
         for name, speakers in groups.items():
             unit = speakers[row["speaker_hash"]]
-            unit[0] += errors["C"] - errors[name]
+            unit[0] += errors[arm] - errors[name]
             unit[1] += len(ref.split())
         if i == 1 or i % 32 == 0 or i == len(clips):
             eta = (time.monotonic() - started) * (len(clips) - i) / i / 60
@@ -148,20 +170,10 @@ def compare(out, report, model, recipe, frontend, sp, panel, deadline):
     scores = {}
     for name, counts in totals.items():
         scores[name] = dict(paired_review.summary(counts), cer=counts["character_errors"]/counts["reference_characters"])
-        if name != "C" and any(scores[name][k] != v for k, v in dev["results"][name].items()):
+        if name != arm and any(scores[name][k] != v for k, v in dev["results"][name].items()):
             raise ValueError(f"Saved {name} scores differ from Notebook 32")
-        step = report["durable_step"] if name == "C" else dev["checkpoints"][name]["step"]
+        step = current_step if name == arm else dev["checkpoints"][name]["step"]
         print(f"Step {step} | {name} | WER {scores[name]['wer']:.2%} | CER {scores[name]['cer']:.2%}", flush=True)
-    deltas = {"C_minus_" + name: dev_review.difference(g, scores, name, dev["policy"], new="C")
+    deltas = {arm + "_minus_" + name: dev_review.difference(g, scores, name, dev["policy"], new=arm)
               for name, g in groups.items()}
-    path = out / "PRIVATE-speed-dev.jsonl"
-    write_rows(path, private)
-    target = out / "speed-review.json"
-    write(target, dict(attempt=out.name, control=dev["attempt"], data=dev["data"],
-                       scorer=report["scorer"], speed_tenths=factors, results=scores, comparisons=deltas,
-                       validation=history[-1]["validation"], selected_step=report["selected_step"],
-                       final_step=report["durable_step"], final_sha256=history[-1]["checkpoint"]["sha256"],
-                       training=read(out / "bundle-index.json"), predictions_sha256=sha(path),
-                       bootstrap_repeats=dev["policy"]["bootstrap_repeats"], seed=dev["policy"]["seed"],
-                       evaluation_seconds=time.monotonic()-started, limitations=dev["limitations"], test_scored=False))
-    print("Share only speed-review.json and rnnt-epoch8.json from", out, flush=True)
+    return scores, deltas, private, time.monotonic()-started
