@@ -1,0 +1,18 @@
+{
+  "inventory_attempt": "inventory.pkvvyuk3",
+  "inventory_sha256": "992413ed264309717ca3dfef0c0605e7627849084b88afe51c21cca685471ee0",
+  "tsv_sha256": {
+    "clip_durations.tsv": "50e34e34b1b39232a99e7f99ee961188d5e7f09955def09b6952739b808a3014",
+    "dev.tsv": "aa1ac137850b21147c70ff8332e35178ba66c088d512eb7a2f361ac73cf4479f",
+    "test.tsv": "1884f5a19523e6a6d5df397179079def9d1d7c2774b432b835993baab11765c2",
+    "train.tsv": "7f407475c4cea0da7ba73dc87611d6efb9f57f2beb9f271d08f0797fd8c2b9bb",
+    "validated.tsv": "daea2096026dba6cd56dcbc3ca486fddfdfdf246f956339145d54f87a959dbf4"
+  },
+  "expected_clips": 9485,
+  "expected_speakers": 55,
+  "expected_hours": 8.36541,
+  "official_clips": 51921,
+  "working_bytes": 19500000000,
+  "reserve_bytes": 1073741824,
+  "maximum_seconds": 3600
+}
