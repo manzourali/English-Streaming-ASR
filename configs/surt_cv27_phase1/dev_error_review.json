@@ -1,0 +1,6 @@
+{
+  "attempt": "dev.eHGraT",
+  "report_sha256": "aa1d9a45e9f81b71c961680043633ef3c4ab03cc92da891bf86674212fcda26c",
+  "word_frequency_upper_bounds": [0, 5],
+  "sentence_length_upper_bounds": [4, 8]
+}
