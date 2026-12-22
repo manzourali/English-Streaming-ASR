@@ -12,13 +12,19 @@ SOURCES = {
     "dataset_preparation.json": ROOT / "configs/surt_cft/dataset_preparation.json",
     "requirements-data.txt": ROOT / "configs/surt_cft/requirements-data.txt",
 }
+MOUNTED_SOURCES = {
+    **SOURCES,
+    "prepare_mounted.py": ROOT / "scripts/surt_cft/prepare_mounted.py",
+    "cft_mounted_audio.py": ROOT / "src/streaming_asr/datasets/cft_mounted_audio.py",
+    "mounted_inputs.json": ROOT / "configs/surt_cft/mounted_inputs.json",
+}
 NOTEBOOKS = {
     "neyshekar": (37, "Persian noisy speech — Neyshekar v6 and MUSAN",
                   "All official Neyshekar splits plus the noise-only MUSAN subset. The output stores 16 kHz base speech, a split-disjoint noise bank, deterministic noise recipes and rendered noise previews. The shared reader renders noisy speech on demand without storing duplicate waveforms. Attach the part containing MUSAN to later notebooks that need synthetic noise."),
     "librispeech": (38, "English clean speech — LibriSpeech replay",
-                    "The complete train-clean-100 and train-clean-360 sets and official clean dev/test. Attach the Neyshekar/MUSAN output before building the catalogue if you also want deterministic noisy LibriSpeech replay recipes. Clean and noisy views share a base recording."),
+                    "Attach `victorling/librispeech-clean` by Add Input. The four complete clean splits are verified by ID and reference. Native FLAC stays in the read-only mount; the output contains verified manifests and receipts, not duplicated speech. Attach the Neyshekar/MUSAN output to generate noisy English replay recipes."),
     "gigaspeech": (39, "English noisy speech — GigaSpeech candidates",
-                    "The S training subset (XS or M can be selected before the first plan), fixed official dev/test and podcast/YouTube candidates. Source and transcript checks do not prove natural noise or one speaker; use the optional listening review and keep these records as candidates until the global audit. GigaSpeech requires approved access and a Hugging Face read token."),
+                    "Attach `xooldude/gigaspeechtest` by Add Input. Test must contain the complete 25,619-row Arrow split with embedded audio. Only Dev and the S training subset are downloaded from the pinned Hugging Face source. Test is prepared from the mounted Arrow into the existing verified shard format. The first part uses the mounted Test; later parts download Dev/Train. All natural-noise examples remain candidates pending the review and global audit."),
 }
 
 
@@ -30,16 +36,16 @@ def cell(kind, source, index):
     return result
 
 
-def embedded_source():
+def embedded_source(sources=SOURCES):
     # Use adjacent string literals so the generated cell is readable and the files
     # are reproduced byte for byte, without a Git checkout or external loader.
     lines = ["# Generated from the project source. No edits are needed here.", "SOURCES = {"]
-    for name, path in SOURCES.items():
+    for name, path in sources.items():
         lines.append(f"    {name!r}: (")
         lines.extend(f"        {line!r}" for line in path.read_text(encoding="utf-8").splitlines(keepends=True))
         lines.append("    ),")
     lines.append("}")
-    hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in SOURCES.items()}
+    hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sources.items()}
     lines.append(f"SOURCE_HASHES = {hashes!r}")
     return "\n".join(lines) + "\n"
 
@@ -239,10 +245,45 @@ if SHOW_REVIEW or REVIEW_DECISIONS:
 '''
 
 
+MOUNTED_RUNNER = RUNNER.replace('str(SOURCE_DIR / "prepare_data.py")', 'str(SOURCE_DIR / "prepare_mounted.py")').replace(
+    '"--root", str(ROOT),', '"--mounted-config", str(SOURCE_DIR / "mounted_inputs.json"),\n               "--mount-override", MOUNT_OVERRIDE, "--root", str(ROOT),')
+
+MOUNTED_REVIEW = REVIEW.replace(
+    '''            with (paths[row["shard_id"]] / "audio.tar").open("rb") as stream:
+                stream.seek(row["audio_offset"])
+                data = stream.read(row["audio_bytes"])
+            if hashlib.sha256(data).hexdigest() != row["flac_sha256"]:
+                raise RuntimeError("Review audio digest mismatch")''',
+    '''            if row.get("storage") == "mounted_flac":
+                owner, slug = row["mounted_dataset_ref"].split("/", 1)
+                candidates = [Path(MOUNT_OVERRIDE)] if MOUNT_OVERRIDE else [INPUT_ROOT / "datasets" / owner / slug, INPUT_ROOT / owner / slug, INPUT_ROOT / slug]
+                mounts = {p.resolve(): p for p in candidates if p.is_dir()}
+                if len(mounts) != 1:
+                    raise RuntimeError("Attach the original LibriSpeech mount or set MOUNT_OVERRIDE")
+                data = (next(iter(mounts.values())) / row["mounted_relative_path"]).read_bytes()
+                expected = row["original_sha256"]
+            else:
+                folder = paths[row["shard_id"]]
+                archive = folder / "audio.tar"
+                if archive.is_file():
+                    with archive.open("rb") as stream:
+                        stream.seek(row["audio_offset"])
+                        data = stream.read(row["audio_bytes"])
+                else:
+                    matches = list(folder.rglob(row["audio_member"]))
+                    if len(matches) != 1:
+                        raise RuntimeError("Missing or ambiguous extracted FLAC member")
+                    data = matches[0].read_bytes()
+                expected = row["flac_sha256"]
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise RuntimeError("Review audio digest mismatch")''')
+
+
 def build(group, number, title, description):
     config = json.loads(SOURCES["dataset_preparation.json"].read_text())
     source_budget = config["groups"][group]["source_budget_gib"]
     storage = config["kaggle_storage"]
+    mounted = group != "neyshekar"
     path = ROOT / "notebooks" / f"{number}_surt_cft_{group}_kaggle.ipynb"
     notebook = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"nbformat": 4, "nbformat_minor": 5}
     steps = []
@@ -259,7 +300,7 @@ def build(group, number, title, description):
     Run sections 1–5 in order. If the plan has multiple parts, save each completed part with **Save Version with Files**, attach the previous output(s) to a fresh session or a private copy of this notebook, set `PART_INDEX` to `next_part_index` from the last report and repeat. If a part stopped before completion, this points to the same part. Keep the saved plan and all shard outputs. The catalogue distinguishes complete and partial coverage. The joint four-group split is frozen in the later assembly step.
     """)
     add("markdown", "## 1. Settings\n\nChoose one numbered part. The plan cell prints the available parts. Defaults are sized for an 18 GB session: 8 GiB of planned source shards, 9 GiB of local audio tar output and 2 GiB reserved free space. Only one source shard is downloaded at a time. Neither budget limits the total corpus across sessions.")
-    add("code", f'''from pathlib import Path
+    settings = f'''from pathlib import Path
 GROUP = {group!r}
 GIGASPEECH_SUBSET = "s"  # Relevant only for GigaSpeech: xs, s, or m. Keep fixed within a plan.
 PART_INDEX = 1  # Increase after saving each part; repeat to resume an interrupted part.
@@ -267,19 +308,42 @@ SOURCE_BUDGET_GIB = {source_budget}  # Part planning only; keep fixed within a p
 OUTPUT_LIMIT_GIB = {storage["output_limit_gib"]}  # Maximum local FLAC tar data in this session.
 RESERVE_GIB = {storage["reserve_gib"]}  # Free-space reserve.
 INPUT_ROOT = Path("/kaggle/input")  # Add previous private output(s) here before running.
-''')
+'''
+    if mounted:
+        settings += '\nMOUNT_OVERRIDE = ""  # Set only if the expected Kaggle input mount cannot be discovered.\n'
+    add("code", settings)
     add("markdown", "## 2. Install the pinned CPU environment and embedded project source\n\nThe next generated cell is self-contained. It checks every source digest, creates an isolated Python 3.12.10 environment with pinned uv 0.8.22 without ensurepip, installs binary packages and records dependency versions. A previous incomplete setup-only source is preserved automatically. No secret is written into the notebook or its files.")
-    add("code", embedded_source() + SETUP)
-    add("markdown", "## 3. Resolve the immutable source plan\n\nThis reads only repository metadata, including exact file sizes and LFS SHA-256 values. Matching plans in mounted outputs are reused. GigaSpeech requires the Kaggle Secret `HF_TOKEN`; grant this notebook access after completing the dataset access request on Hugging Face. The public datasets use anonymous access.")
-    add("code", RUNNER)
-    add("markdown", "## 4. Download and prepare the selected part\n\nOne verified source Parquet shard at a time is downloaded to temporary storage. Audio is decoded, downmixed, actually resampled to 16 kHz, checked and stored losslessly as PCM16 FLAC in an indexed tar file. The raw reference, normalized reference, source identity, hashes and measured duration are preserved in private manifests. Invalid rows are counted with reasons and duration when available. Completed shard directories are verified and reused on rerun. Live progress and complete logs are available in the cell output and `logs/`. If storage is exhausted, save verified shards and resume the same part in a fresh session with those outputs mounted.")
+    if mounted:
+        setup = SETUP.replace('ROOT.mkdir(parents=True, exist_ok=True)', 'ROOT = ROOT.with_name(ROOT.name + "-mounted")\nROOT.mkdir(parents=True, exist_ok=True)', 1)
+        add("code", embedded_source(MOUNTED_SOURCES) + setup)
+    else:
+        add("code", embedded_source() + SETUP)
+    if mounted:
+        plan_note = ("Attach the original LibriSpeech Input before running. The plan checks all official split counts, exact pairs of FLAC IDs and chapter references, and speaker independence. The verified index is kept in small manifest chunks. No Hugging Face token or corpus download is required."
+                     if group == "librispeech" else "Attach the GigaSpeech Test Arrow Input. The plan verifies the ten mounted files, embedded audio, exact distinct Test row count and file SHA-256 values before listing only Dev and Train from Hugging Face. Add the approved secret `HF_TOKEN` for GigaSpeech access. Existing compatible plans are reused.")
+        add("markdown", "## 3. Verify the mounted source and resolve the immutable plan\n\n" + plan_note)
+        add("code", MOUNTED_RUNNER)
+    else:
+        add("markdown", "## 3. Resolve the immutable source plan\n\nThis reads only repository metadata, including exact file sizes and LFS SHA-256 values. Matching plans in mounted outputs are reused. GigaSpeech requires the Kaggle Secret `HF_TOKEN`; grant this notebook access after completing the dataset access request on Hugging Face. The public datasets use anonymous access.")
+        add("code", RUNNER)
+    if mounted:
+        prep_note = ("Read the mounted FLAC directly in bounded batches with concurrent I/O. Decode once to measure duration, validate signal and transcript, and calculate waveform/file hashes. Save only manifests and receipts; no waveform tar is created for LibriSpeech. Part 1 covers all local chunks, and completed chunks are reusable if the session is interrupted."
+                     if group == "librispeech" else "Part 1 prepares the mounted Test Arrow audio into verified lossless FLAC shards. Other parts download only the pinned Dev/Train Parquet shards, one at a time, and prepare them as before. No Test download occurs. The 9 GiB local audio cap and 2 GiB free-space reserve apply to all parts.")
+        add("markdown", "## 4. Prepare the selected part\n\n" + prep_note + " Live progress and full logs are available. Save completed shards and resume the same part if interrupted.")
+    else:
+        add("markdown", "## 4. Download and prepare the selected part\n\nOne verified source Parquet shard at a time is downloaded to temporary storage. Audio is decoded, downmixed, actually resampled to 16 kHz, checked and stored losslessly as PCM16 FLAC in an indexed tar file. The raw reference, normalized reference, source identity, hashes and measured duration are preserved in private manifests. Invalid rows are counted with reasons and duration when available. Completed shard directories are verified and reused on rerun. Live progress and complete logs are available in the cell output and `logs/`. If storage is exhausted, save verified shards and resume the same part in a fresh session with those outputs mounted.")
     add("code", 'execute("prepare")')
-    add("markdown", "## 5. Build the portable catalogue and review report\n\nThe catalogue scans current and mounted compatible shards, verifies their receipts, and checks exact audio, recording, source and reported speaker collisions across splits. Test has priority over dev, and dev over train. It assigns fixed synthetic-noise recipes only when the complete compatible MUSAN bank is available, and saves an actual FLAC preview for each available split. The base audio is stored once. The shared `cft_audio.py` reader resolves recipes and renders the 16 kHz noisy variant. Missing source tasks, per-part completion and `next_part_index` are reported explicitly. This is a within-corpus candidate inventory; global split freeze, reference review and near-duplicate screening across corpora remain separate.")
+    catalog_note = "## 5. Build the portable catalogue and review report\n\nThe catalogue scans current and mounted compatible shards, verifies their receipts, and checks exact audio, recording, source and reported speaker collisions across splits. Test has priority over dev, and dev over train. It assigns fixed synthetic-noise recipes only when the complete compatible MUSAN bank is available, and saves an actual FLAC preview for each available split. The base audio is stored once. The shared `cft_audio.py` reader resolves recipes and renders the 16 kHz noisy variant. Missing source tasks, per-part completion and `next_part_index` are reported explicitly. This is a within-corpus candidate inventory; global split freeze, reference review and near-duplicate screening across corpora remain separate."
+    if mounted:
+        catalog_note = catalog_note.replace("`cft_audio.py`", "`cft_mounted_audio.py`")
+    add("markdown", catalog_note)
     add("code", 'execute("catalog")')
     add("markdown", "## 6. Optional private listening review\n\nUse the fixed ID order to inspect train/dev recordings and save explicit decisions. For GigaSpeech, a podcast or YouTube source alone proves neither audible noise nor absence of another speaker. Only records verified under the eventual selection policy may be used for natural-noise training/evaluation. These decisions are saved separately for that later audit. Clear the audio display before publishing anything.")
-    add("code", REVIEW)
+    add("code", MOUNTED_REVIEW if mounted else REVIEW)
     add("markdown", "## 7. Save and resume\n\n- In **Output**, locate `cft-data/` under `/kaggle/working`. Save Version with Files in a private notebook. Do not select a mode that reruns all cells with stale settings.")
     steps[-1]["source"] += ["\n- Share only the small `dataset-review.json` in the latest `catalog-*` directory. Keep `PRIVATE-candidates.jsonl`, `PRIVATE-noise.jsonl`, audio shards, receipts, plan, source and listening reviews private.\n", "- For the next part, mount all prior required saved outputs with Add Input. Set `PART_INDEX` to `next_part_index` from the last `dataset-review.json`. A value equal to the old part means that part is incomplete. If section 4 stops due to disk space, run section 5 separately and save the completed shards before starting a fresh session. If a version cannot be mounted, use a separate private notebook copy/output for that part. The plan ID and receipts must match.\n", "- A `source_complete: true` report means the selected source shards are complete. It does not certify the final global splits or authorize training.\n"]
+    if mounted:
+        steps[-1]["source"].append("\n- Keep the original mounted dataset attached on resumed sessions. For LibriSpeech, also attach that original FLAC dataset to subsequent training and evaluation notebooks; the new manifests reference those files directly. Mounted Test for GigaSpeech is stored as prepared audio shards, so later model runs can use the completed prepared output. Attach compatible Notebook 37 MUSAN shards for LibriSpeech noisy replay; tar and automatically extracted FLAC layouts are both verified.\n")
     notebook.update(cells=steps, nbformat=4, nbformat_minor=5,
                     metadata={"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
                               "language_info": {"name": "python"}, "kaggle": {"accelerator": "none", "isInternetEnabled": True}})
@@ -288,5 +352,9 @@ INPUT_ROOT = Path("/kaggle/input")  # Add previous private output(s) here before
 
 
 if __name__ == "__main__":
-    for group, values in NOTEBOOKS.items():
-        build(group, *values)
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--group", action="append", choices=tuple(NOTEBOOKS))
+    args = parser.parse_args()
+    for group in args.group or NOTEBOOKS:
+        build(group, *NOTEBOOKS[group])

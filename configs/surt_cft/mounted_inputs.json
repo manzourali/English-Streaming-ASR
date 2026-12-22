@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "librispeech": {
+    "kaggle_ref": "victorling/librispeech-clean",
+    "data_directory": "LibriSpeech",
+    "expected_raw_rows": {
+      "train-clean-100": 28539,
+      "train-clean-360": 104014,
+      "dev-clean": 2703,
+      "test-clean": 2620
+    },
+    "chunk_rows": 2048,
+    "workers": 8
+  },
+  "gigaspeech": {
+    "kaggle_ref": "xooldude/gigaspeechtest",
+    "data_directory": "gigaspeech-test",
+    "expected_test_rows": 25619,
+    "expected_test_shards": 10,
+    "download_splits": ["dev", "train"]
+  }
+}
