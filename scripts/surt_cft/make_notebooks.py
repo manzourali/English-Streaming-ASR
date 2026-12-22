@@ -59,7 +59,13 @@ ROOT.mkdir(parents=True, exist_ok=True)
 LOGS = ROOT / "logs"
 LOGS.mkdir(exist_ok=True)
 CACHE = Path("/tmp/cft-dataset-cache") / ROOT.name
-RUNTIME = Path("/tmp/cft-dataset-runtime") / ROOT.name
+RUNTIME_PINS = json.loads(SOURCES["dataset_preparation.json"])["runtime"]
+PYTHON_VERSION = RUNTIME_PINS["python"]
+UV_VERSION = RUNTIME_PINS["uv"]
+# A dedicated runtime path avoids reusing the incomplete ensurepip-based venv.
+RUNTIME = Path("/tmp/cft-dataset-runtime") / ROOT.name / f"uv-{UV_VERSION}-python-{PYTHON_VERSION}"
+TOOLS = RUNTIME / "tools"
+UV = TOOLS / "bin/uv"
 VENV = RUNTIME / "venv"
 PYTHON = VENV / "bin/python"
 SOURCE_DIR = ROOT / "source"
@@ -92,40 +98,76 @@ def run_logged(command, label, env=None):
 ENV = os.environ.copy()
 ENV.update(PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1", PIP_NO_CACHE_DIR="1", HF_HUB_DISABLE_XET="1",
            HF_HUB_VERBOSITY="error",
-           HF_HUB_DOWNLOAD_TIMEOUT="120", HF_HUB_ETAG_TIMEOUT="30", TQDM_MININTERVAL="3")
+           HF_HUB_DOWNLOAD_TIMEOUT="120", HF_HUB_ETAG_TIMEOUT="30", TQDM_MININTERVAL="3",
+           UV_LINK_MODE="copy", UV_NO_CACHE="1", UV_NO_PROGRESS="1")
 # Prevent an unrelated inherited token from being sent to a public dataset.
 ENV.pop("HF_TOKEN", None)
 ENV["HF_HOME"] = str(RUNTIME / "hf-home")
+ENV["UV_PYTHON_INSTALL_DIR"] = str(RUNTIME / "python")
 RUNTIME.mkdir(parents=True, exist_ok=True)
-if sys.version_info < (3, 11):
-    raise RuntimeError("Use a Kaggle Python 3.11–3.13 CPU session")
 
 for name, content in SOURCES.items():
-    data = content.encode("utf-8")
-    if hashlib.sha256(data).hexdigest() != SOURCE_HASHES[name]:
+    if hashlib.sha256(content.encode("utf-8")).hexdigest() != SOURCE_HASHES[name]:
         raise RuntimeError(f"Embedded source digest mismatch: {name}")
-    path = SOURCE_DIR / name
-    if path.exists() and path.read_bytes() != data:
-        raise RuntimeError(f"Output has a different source version: {name}. Use a fresh output directory.")
-    if not path.exists():
-        path.write_bytes(data)
 
-if not PYTHON.is_file():
-    run_logged([sys.executable, "-m", "venv", str(VENV)], "venv", ENV)
+changed = [name for name, content in SOURCES.items()
+           if (SOURCE_DIR / name).exists() and (SOURCE_DIR / name).read_bytes() != content.encode("utf-8")]
+if changed:
+    if (ROOT / "cft-plan.json").exists() or (ROOT / "shards").exists() or any(ROOT.glob("catalog-*")):
+        raise RuntimeError("Existing data belongs to another source version. Save those outputs and use a fresh session.")
+    # A previous setup-only failure has no data plan to invalidate. Keep its source and logs.
+    preserved = ROOT / f"source.preserved-{ATTEMPT}"
+    SOURCE_DIR.rename(preserved)
+    SOURCE_DIR.mkdir()
+    print(f"Preserved previous setup source: {preserved}", flush=True)
+for name, content in SOURCES.items():
+    path = SOURCE_DIR / name
+    if not path.exists():
+        path.write_bytes(content.encode("utf-8"))
+
+def probe(command):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, env=ENV)
+    except OSError:
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+uv_version = probe([str(UV), "--version"])
+if not uv_version or uv_version.split()[:2] != ["uv", UV_VERSION]:
+    # Install only the pinned uv tool using the Kaggle kernel's existing pip.
+    # uv creates and installs into the target environment without ensurepip.
+    run_logged([sys.executable, "-m", "pip", "install", "--no-cache-dir", "--disable-pip-version-check",
+                "--upgrade", "--target", str(TOOLS), f"uv=={UV_VERSION}"], "install-uv", ENV)
+    uv_version = probe([str(UV), "--version"])
+if not uv_version or uv_version.split()[:2] != ["uv", UV_VERSION]:
+    raise RuntimeError("Pinned uv executable is unavailable")
+
+python_probe = [str(PYTHON), "-c", "import platform, sys; print(platform.python_version() if sys.prefix != sys.base_prefix else '')"]
+if probe(python_probe) != PYTHON_VERSION:
+    if VENV.exists():
+        VENV.rename(RUNTIME / f"venv.incomplete-{ATTEMPT}")
+    run_logged([str(UV), "venv", "--python", PYTHON_VERSION, str(VENV)], "uv-venv", ENV)
+if probe(python_probe) != PYTHON_VERSION:
+    raise RuntimeError("Pinned virtual-environment Python is unavailable")
+
 pins = dict(line.split("==") for line in SOURCES["requirements-data.txt"].splitlines()
             if line and not line.startswith("#"))
 version_code = "import importlib.metadata as m, json, sys; print(json.dumps({n: m.version(n) for n in sys.argv[1:]}))"
-check = subprocess.run([str(PYTHON), "-c", version_code, *pins], capture_output=True, text=True, env=ENV)
-if check.returncode != 0 or json.loads(check.stdout) != pins:
-    run_logged([str(PYTHON), "-m", "pip", "install", "--no-cache-dir", "-r",
-                str(SOURCE_DIR / "requirements-data.txt")], "install", ENV)
-run_logged([str(PYTHON), "-m", "pip", "check"], "pip-check", ENV)
-actual = json.loads(subprocess.check_output([str(PYTHON), "-c", version_code, *pins], text=True, env=ENV))
+version_command = [str(PYTHON), "-c", version_code, *pins]
+check = probe(version_command)
+if check is None or json.loads(check) != pins:
+    run_logged([str(UV), "pip", "install", "--python", str(PYTHON), "--only-binary", ":all:", "-r",
+                str(SOURCE_DIR / "requirements-data.txt")], "uv-install", ENV)
+run_logged([str(UV), "pip", "check", "--python", str(PYTHON)], "uv-pip-check", ENV)
+actual = json.loads(subprocess.check_output(version_command, text=True, env=ENV))
 if actual != pins:
     raise RuntimeError("Preparation environment does not match the direct dependency pins")
-freeze = subprocess.check_output([str(PYTHON), "-m", "pip", "freeze"], text=True, env=ENV)
-(LOGS / f"environment.{ATTEMPT}.txt").write_text(freeze, encoding="utf-8")
-print("Prepared CPU environment. Working storage free:", round(shutil.disk_usage(ROOT).free / 1024**3, 2), "GiB")
+freeze = subprocess.check_output([str(UV), "pip", "freeze", "--python", str(PYTHON)], text=True, env=ENV)
+(LOGS / f"environment.{ATTEMPT}.txt").write_text(f"Python {PYTHON_VERSION}\\n{uv_version}\\n{freeze}", encoding="utf-8")
+print(f"Prepared CPU environment: Python {PYTHON_VERSION}, {uv_version}", flush=True)
+print("Working storage free:", round(shutil.disk_usage(ROOT).free / 1024**3, 2), "GiB")
+print("Temporary storage free:", round(shutil.disk_usage(RUNTIME).free / 1024**3, 2), "GiB")
 '''
 
 RUNNER = '''
@@ -198,7 +240,9 @@ if SHOW_REVIEW or REVIEW_DECISIONS:
 
 
 def build(group, number, title, description):
-    source_budget = json.loads(SOURCES["dataset_preparation.json"].read_text())["groups"][group]["source_budget_gib"]
+    config = json.loads(SOURCES["dataset_preparation.json"].read_text())
+    source_budget = config["groups"][group]["source_budget_gib"]
+    storage = config["kaggle_storage"]
     path = ROOT / "notebooks" / f"{number}_surt_cft_{group}_kaggle.ipynb"
     notebook = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"nbformat": 4, "nbformat_minor": 5}
     steps = []
@@ -212,30 +256,30 @@ def build(group, number, title, description):
 
     **Kaggle settings:** CPU, Internet on, private notebook/output. No Icefall checkout, GPU, pretrained weight or CV27 download is needed. The workflow embeds its pinned source and creates an isolated CPU environment. Keep all dataset outputs private under the applicable access conditions.
 
-    Run sections 1–5 in order. If the plan has multiple parts, save each completed part with **Save Version with Files**, attach the previous output(s) to a fresh session or a private copy of this notebook, change only `PART_INDEX` and repeat. Keep the saved plan and all shard outputs. The catalogue distinguishes complete and partial coverage. The joint four-group split is frozen in the later assembly step.
+    Run sections 1–5 in order. If the plan has multiple parts, save each completed part with **Save Version with Files**, attach the previous output(s) to a fresh session or a private copy of this notebook, set `PART_INDEX` to `next_part_index` from the last report and repeat. If a part stopped before completion, this points to the same part. Keep the saved plan and all shard outputs. The catalogue distinguishes complete and partial coverage. The joint four-group split is frozen in the later assembly step.
     """)
-    add("markdown", "## 1. Settings\n\nChoose one numbered part. The plan cell prints the available parts. The source budget packs input shard sizes; the output limit reserves space for the actual FLAC files, logs and intermediate data. Neither value limits the total corpus across sessions.")
+    add("markdown", "## 1. Settings\n\nChoose one numbered part. The plan cell prints the available parts. Defaults are sized for an 18 GB session: 8 GiB of planned source shards, 9 GiB of local audio tar output and 2 GiB reserved free space. Only one source shard is downloaded at a time. Neither budget limits the total corpus across sessions.")
     add("code", f'''from pathlib import Path
 GROUP = {group!r}
 GIGASPEECH_SUBSET = "s"  # Relevant only for GigaSpeech: xs, s, or m. Keep fixed within a plan.
 PART_INDEX = 1  # Increase after saving each part; repeat to resume an interrupted part.
 SOURCE_BUDGET_GIB = {source_budget}  # Part planning only; keep fixed within a plan.
-OUTPUT_LIMIT_GIB = 12  # Maximum new local audio output in this session.
-RESERVE_GIB = 2  # Free-space reserve.
+OUTPUT_LIMIT_GIB = {storage["output_limit_gib"]}  # Maximum local FLAC tar data in this session.
+RESERVE_GIB = {storage["reserve_gib"]}  # Free-space reserve.
 INPUT_ROOT = Path("/kaggle/input")  # Add previous private output(s) here before running.
 ''')
-    add("markdown", "## 2. Install the pinned CPU environment and embedded project source\n\nThe next generated cell is self-contained. It checks every source digest, creates an isolated virtual environment and records dependency versions. No secret is written into the notebook or its files.")
+    add("markdown", "## 2. Install the pinned CPU environment and embedded project source\n\nThe next generated cell is self-contained. It checks every source digest, creates an isolated Python 3.12.10 environment with pinned uv 0.8.22 without ensurepip, installs binary packages and records dependency versions. A previous incomplete setup-only source is preserved automatically. No secret is written into the notebook or its files.")
     add("code", embedded_source() + SETUP)
     add("markdown", "## 3. Resolve the immutable source plan\n\nThis reads only repository metadata, including exact file sizes and LFS SHA-256 values. Matching plans in mounted outputs are reused. GigaSpeech requires the Kaggle Secret `HF_TOKEN`; grant this notebook access after completing the dataset access request on Hugging Face. The public datasets use anonymous access.")
     add("code", RUNNER)
     add("markdown", "## 4. Download and prepare the selected part\n\nOne verified source Parquet shard at a time is downloaded to temporary storage. Audio is decoded, downmixed, actually resampled to 16 kHz, checked and stored losslessly as PCM16 FLAC in an indexed tar file. The raw reference, normalized reference, source identity, hashes and measured duration are preserved in private manifests. Invalid rows are counted with reasons and duration when available. Completed shard directories are verified and reused on rerun. Live progress and complete logs are available in the cell output and `logs/`. If storage is exhausted, save verified shards and resume the same part in a fresh session with those outputs mounted.")
     add("code", 'execute("prepare")')
-    add("markdown", "## 5. Build the portable catalogue and review report\n\nThe catalogue scans current and mounted compatible shards, verifies their receipts, and checks exact audio, recording, source and reported speaker collisions across splits. Test has priority over dev, and dev over train. It assigns fixed synthetic-noise recipes only when the complete compatible MUSAN bank is available, and saves an actual FLAC preview for each available split. The base audio is stored once. The shared `cft_audio.py` reader resolves recipes and renders the 16 kHz noisy variant. Missing source tasks are reported explicitly. This is a within-corpus candidate inventory; global split freeze, reference review and near-duplicate screening across corpora remain separate.")
+    add("markdown", "## 5. Build the portable catalogue and review report\n\nThe catalogue scans current and mounted compatible shards, verifies their receipts, and checks exact audio, recording, source and reported speaker collisions across splits. Test has priority over dev, and dev over train. It assigns fixed synthetic-noise recipes only when the complete compatible MUSAN bank is available, and saves an actual FLAC preview for each available split. The base audio is stored once. The shared `cft_audio.py` reader resolves recipes and renders the 16 kHz noisy variant. Missing source tasks, per-part completion and `next_part_index` are reported explicitly. This is a within-corpus candidate inventory; global split freeze, reference review and near-duplicate screening across corpora remain separate.")
     add("code", 'execute("catalog")')
     add("markdown", "## 6. Optional private listening review\n\nUse the fixed ID order to inspect train/dev recordings and save explicit decisions. For GigaSpeech, a podcast or YouTube source alone proves neither audible noise nor absence of another speaker. Only records verified under the eventual selection policy may be used for natural-noise training/evaluation. These decisions are saved separately for that later audit. Clear the audio display before publishing anything.")
     add("code", REVIEW)
     add("markdown", "## 7. Save and resume\n\n- In **Output**, locate `cft-data/` under `/kaggle/working`. Save Version with Files in a private notebook. Do not select a mode that reruns all cells with stale settings.")
-    steps[-1]["source"] += ["\n- Share only the small `dataset-review.json` in the latest `catalog-*` directory. Keep `PRIVATE-candidates.jsonl`, `PRIVATE-noise.jsonl`, audio shards, receipts, plan, source and listening reviews private.\n", "- For the next part, mount all prior required saved outputs with Add Input. Set `PART_INDEX` to the next part or repeat the interrupted part. If a version cannot be mounted, use a separate private notebook copy/output for that part. The plan ID and receipts must match.\n", "- A `source_complete: true` report means the selected source shards are complete. It does not certify the final global splits or authorize training.\n"]
+    steps[-1]["source"] += ["\n- Share only the small `dataset-review.json` in the latest `catalog-*` directory. Keep `PRIVATE-candidates.jsonl`, `PRIVATE-noise.jsonl`, audio shards, receipts, plan, source and listening reviews private.\n", "- For the next part, mount all prior required saved outputs with Add Input. Set `PART_INDEX` to `next_part_index` from the last `dataset-review.json`. A value equal to the old part means that part is incomplete. If section 4 stops due to disk space, run section 5 separately and save the completed shards before starting a fresh session. If a version cannot be mounted, use a separate private notebook copy/output for that part. The plan ID and receipts must match.\n", "- A `source_complete: true` report means the selected source shards are complete. It does not certify the final global splits or authorize training.\n"]
     notebook.update(cells=steps, nbformat=4, nbformat_minor=5,
                     metadata={"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
                               "language_info": {"name": "python"}, "kaggle": {"accelerator": "none", "isInternetEnabled": True}})

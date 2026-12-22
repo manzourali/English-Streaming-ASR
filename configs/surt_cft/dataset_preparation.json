@@ -19,7 +19,7 @@
       "language": "fa",
       "group": "FA-noisy",
       "license": "CC0-1.0",
-      "source_budget_gib": 12,
+      "source_budget_gib": 8,
       "paths": {
         "train": "data/train-",
         "dev": "data/validation-",
@@ -37,7 +37,7 @@
       "language": "en",
       "group": "EN-clean",
       "license": "CC-BY-4.0",
-      "source_budget_gib": 10,
+      "source_budget_gib": 8,
       "paths": {
         "train": [
           "clean/train.100/",
@@ -58,7 +58,7 @@
       "language": "en",
       "group": "EN-noisy",
       "license": "GigaSpeech research access terms",
-      "source_budget_gib": 10,
+      "source_budget_gib": 8,
       "paths": {
         "train": "parquet-data/{subset}/train-",
         "dev": "parquet-data/dev/validation-",
@@ -96,5 +96,14 @@
       10,
       10
     ]
+  },
+  "runtime": {
+    "python": "3.12.10",
+    "uv": "0.8.22"
+  },
+  "kaggle_storage": {
+    "session_gb": 18,
+    "output_limit_gib": 9,
+    "reserve_gib": 2
   }
 }

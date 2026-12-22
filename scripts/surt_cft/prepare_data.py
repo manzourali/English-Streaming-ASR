@@ -167,13 +167,15 @@ def print_plan(plan):
         print(f"Part {number}: {len(part)} source shards, {sum(sizes[t] for t in part) / GIB:.2f} GiB input", flush=True)
 
 
-def download(task, cache, token):
+def download(task, cache, token, reserve_bytes):
     """The Hub client resumes partial downloads; validate pinned bytes before use."""
     cache.mkdir(parents=True, exist_ok=True)
     existing = cache / task["path"]
     if existing.is_file() and existing.stat().st_size == task["size"] and file_hash(existing) == task["sha256"]:
         return existing
-    ensure_space(cache, task["size"] + GIB)
+    # Keep the configured free-space margin even when the working and temporary
+    # directories are on the same filesystem. Only this source shard is staged.
+    ensure_space(cache, task["size"] + reserve_bytes)
     path = None
     for attempt in range(1, 4):
         try:
@@ -282,8 +284,12 @@ def eligibility(row, cfg):
     return None
 
 
-def add_audio(archive, row, pcm):
+def add_audio(archive, row, pcm, max_tar_bytes):
     audio = flac_bytes(pcm)
+    padded_audio_bytes = ((len(audio) + tarfile.BLOCKSIZE - 1) // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+    projected_bytes = archive.offset + tarfile.BLOCKSIZE + padded_audio_bytes + tarfile.RECORDSIZE
+    if projected_bytes > max_tar_bytes:
+        raise RuntimeError("Local output budget reached. Save completed shards and resume this part in a fresh session.")
     member = tarfile.TarInfo(digest(row["id"].encode()) + ".flac")
     member.size = len(audio)
     member.mode = 0o600
@@ -311,8 +317,12 @@ def prepare_task(task, plan, root, cache, token, limit_bytes, reserve_bytes):
     final.parent.mkdir(exist_ok=True)
     if final.exists():
         raise RuntimeError("Refusing to overwrite an existing shard")
+    prior_bytes = sum(path.stat().st_size for path in (root / "shards").glob("*/audio.tar"))
+    if prior_bytes + tarfile.RECORDSIZE >= limit_bytes:
+        raise RuntimeError("Local output budget reached before download. Save completed shards and resume in a fresh session.")
     source_cache = cache / task["task_id"]
-    path = download(task, source_cache, token if task["repo"] == "speechcolab/gigaspeech" else False)
+    path = download(task, source_cache, token if task["repo"] == "speechcolab/gigaspeech" else False,
+                    reserve_bytes)
     reader = pq.ParquetFile(path)
     columns = required_columns(plan["group"], task["kind"])
     if not columns.issubset(reader.schema_arrow.names):
@@ -326,7 +336,6 @@ def prepare_task(task, plan, root, cache, token, limit_bytes, reserve_bytes):
     seen_ids = set()
     total = reader.metadata.num_rows
     index = 0
-    prior_bytes = sum(p.stat().st_size for p in (root / "shards").rglob("audio.tar") if temporary not in p.parents)
     try:
         with (tarfile.open(temporary / "audio.tar", "w", format=tarfile.USTAR_FORMAT) as archive,
               (temporary / "manifest.jsonl").open("w", encoding="utf-8") as manifest,
@@ -344,7 +353,7 @@ def prepare_task(task, plan, root, cache, token, limit_bytes, reserve_bytes):
                             reason = "repeated_id_in_shard"
                         if reason:
                             raise InvalidRecord(reason)
-                        add_audio(archive, row, pcm)
+                        add_audio(archive, row, pcm, limit_bytes - prior_bytes)
                         write_row(manifest, row)
                         seen_ids.add(row["id"])
                         accepted[row["split"]] += 1
@@ -518,6 +527,12 @@ def catalogue(root, inputs, plan):
         for row in selected:
             write_row(stream, row)
     missing = sorted(task_ids - found.keys())
+    part_status = []
+    for number, tasks in enumerate(plan["parts"], 1):
+        completed = sum(task in found for task in tasks)
+        part_status.append({"part_index": number, "source_shards": len(tasks),
+                            "completed_shards": completed, "complete": completed == len(tasks)})
+    next_part = next((part["part_index"] for part in part_status if not part["complete"]), None)
     previews = []
     if noise_ready:
         shard_paths = {task: folder for task, (folder, _) in found.items()}
@@ -539,6 +554,7 @@ def catalogue(root, inputs, plan):
               "expected_raw_speech_rows": expected_rows, "observed_raw_speech_rows": observed_rows,
               "raw_speech_counts_match_card": observed_rows == expected_rows if not missing else None,
               "completed_tasks": sorted(task_ids & found.keys()), "missing_tasks": missing,
+              "parts": part_status, "next_part_index": next_part,
               "raw_speech_rows_in_completed_tasks": raw_rows, "raw_noise_rows": noise_raw_rows, "excluded_by_reason": dict(excluded),
               "excluded_decoded_seconds": dict(excluded_decoded),
               "excluded_declared_seconds": dict(excluded_declared),
@@ -555,6 +571,10 @@ def catalogue(root, inputs, plan):
               "manifests": {name: file_hash(out / name) for name in ("PRIVATE-candidates.jsonl", "PRIVATE-noise.jsonl")}}
     write_json(out / "dataset-review.json", report)
     print(json.dumps(report, indent=2), flush=True)
+    if next_part is None:
+        print("All planned parts are complete.", flush=True)
+    else:
+        print(f"Next PART_INDEX = {next_part}. Save completed outputs and mount them before continuing.", flush=True)
     print(f"Share only aggregate report: {out / 'dataset-review.json'}", flush=True)
 
 
@@ -569,7 +589,7 @@ def main():
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--part", type=int, default=1)
     parser.add_argument("--source-budget-gib", type=float, required=True)
-    parser.add_argument("--output-limit-gib", type=float, default=12)
+    parser.add_argument("--output-limit-gib", type=float, default=9)
     parser.add_argument("--reserve-gib", type=float, default=2)
     args = parser.parse_args()
     if min(args.source_budget_gib, args.output_limit_gib, args.reserve_gib) <= 0:
