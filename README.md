@@ -35,6 +35,7 @@ optional further stages subject to validation and English retention. The officia
 test remains reserved for final evaluation.
 
 - [Approved bilingual continual fine-tuning guide](docs/PERSIAN_SURT_CONTINUAL_FINETUNING_FA.md) and [dataset/tokenizer static review](docs/experiments/surt_cft_dataset_tokenizer_review_2026-12-22.md)
+- [CFT dataset preparation in Kaggle (Notebooks 37–39)](docs/KAGGLE_SURT_CFT_DATA_PREPARATION_FA.md)
 - [Consolidated experiment results and selected checkpoint registry](docs/experiments/surt_cv27_phase1_status_2026-12-22.md)
 - [Active fine-tuning phases](phases.md) and [Persian roadmap](docs/PERSIAN_SURT_ROADMAP_FA.md)
 - [Current CV27 training runbook](docs/KAGGLE_SURT_CV27_PHASE1_FA.md)

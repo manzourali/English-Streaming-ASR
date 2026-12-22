@@ -1,0 +1,7 @@
+# CPU-only preparation environment, isolated from the pinned Icefall runtime.
+huggingface_hub==0.34.4
+numpy==2.2.6
+scipy==1.15.3
+soundfile==0.13.1
+pyarrow==20.0.0
+requests==2.32.5

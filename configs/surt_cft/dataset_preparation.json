@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "seed": 20261222,
+  "sample_rate": 16000,
+  "min_seconds": 0.5,
+  "max_seconds": 35.0,
+  "minimum_rms_dbfs": -55.0,
+  "maximum_clipped_fraction": 0.02,
+  "snr_db": [
+    5,
+    10,
+    15,
+    20
+  ],
+  "groups": {
+    "neyshekar": {
+      "repo": "shekar-ai/Neyshekar",
+      "revision": "781130530b8e229699122d4eba89721d1e5e521a",
+      "language": "fa",
+      "group": "FA-noisy",
+      "license": "CC0-1.0",
+      "source_budget_gib": 12,
+      "paths": {
+        "train": "data/train-",
+        "dev": "data/validation-",
+        "test": "data/test-"
+      },
+      "expected_raw_rows": {
+        "train": 58244,
+        "dev": 1886,
+        "test": 2149
+      }
+    },
+    "librispeech": {
+      "repo": "openslr/librispeech_asr",
+      "revision": "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1",
+      "language": "en",
+      "group": "EN-clean",
+      "license": "CC-BY-4.0",
+      "source_budget_gib": 10,
+      "paths": {
+        "train": [
+          "clean/train.100/",
+          "clean/train.360/"
+        ],
+        "dev": "clean/validation/",
+        "test": "clean/test/"
+      },
+      "expected_raw_rows": {
+        "train": 132553,
+        "dev": 2703,
+        "test": 2620
+      }
+    },
+    "gigaspeech": {
+      "repo": "speechcolab/gigaspeech",
+      "revision": "63c0836b643dc6136a608de041e56b67c12649b3",
+      "language": "en",
+      "group": "EN-noisy",
+      "license": "GigaSpeech research access terms",
+      "source_budget_gib": 10,
+      "paths": {
+        "train": "parquet-data/{subset}/train-",
+        "dev": "parquet-data/dev/validation-",
+        "test": "parquet-data/test/test-"
+      },
+      "expected_raw_rows_by_subset": {
+        "xs": {
+          "train": 9389,
+          "dev": 6750,
+          "test": 25619
+        },
+        "s": {
+          "train": 230068,
+          "dev": 6750,
+          "test": 25619
+        },
+        "m": {
+          "train": 910140,
+          "dev": 6750,
+          "test": 25619
+        }
+      }
+    }
+  },
+  "noise": {
+    "repo": "corypaik/musan",
+    "revision": "76f9882cfa4475efe11508ac9aa32722f84ca5b7",
+    "prefix": "noise/train-",
+    "license": "CC-BY-4.0; see upstream per-record licenses",
+    "source": "https://www.openslr.org/17/",
+    "subset": "noise only",
+    "maximum_seconds": 1200.0,
+    "partition_percent": [
+      80,
+      10,
+      10
+    ]
+  }
+}
