@@ -10,25 +10,27 @@ project evaluates transcript accuracy and streaming behavior.
 
 The existing repository/package names are kept for installation compatibility.
 
-## Current training status (2026-12-19)
+## Current training status (2026-12-22)
 
-The initial feasibility phase has concluded by decision of the researcher and
-academic supervisor. The active project follows the Persian fine-tuning phases
-and the original Icefall SURT 2.0 recipe. The sole ASR research model is SURT
-2.0. WhisperRT and comparisons with other ASR systems are outside the scope.
+The researcher and academic supervisor concluded the initial feasibility phase.
+The active research model is SURT 2.0. Phase 1 adapted its Base-compatible
+single-speaker recognizer using a fixed 500-piece Persian BPE, CTC encoder
+training, frozen-encoder RNN-T head training, and joint recognizer training.
+The original official CV27 train split contains 30,411 clips from 206 speaker
+IDs (32.25 hours). Cell 33C added 9,485 eligible recordings from 55 new speaker
+IDs. Cell 35 completed four passes over the expanded 39,896 clips (40.62 hours).
 
-Phase 1 is in progress. The fixed Persian 500-piece BPE was trained on
-normalized Common Voice 27.0 Persian train text. The SURT Base-compatible
-encoder was adapted through CTC, followed by frozen-encoder RNN-T head training
-and joint adaptation on 30,411 eligible train clips from 206 speakers (about
-32.25 hours). Epoch 8 completed in Notebook 31. The recognizer with light
-SpecAugment (B, step 79,386) achieved greedy validation WER of 46.23% (729/1,577
-words) on the fixed 256-clip sample. It is a provisional candidate. Notebook 32
-implements a review using fresh dev speakers before deciding on further training.
-Results from that review are pending in the repository. The test set remains
-reserved for final evaluation. The full Persian multi-talker model has yet to
-be trained and evaluated.
+On the fixed 2,048-clip dev panel (763 speaker IDs), the best measured endpoint
+is expanded pass 3, step 100,362, with greedy WER 55.54% (7,614/13,710).
+The latest checkpoint is step 109,881 from pass 4, with dev WER 56.13% and the
+best small-validation greedy WER of 44.58% (703/1,577). Both full checkpoints
+and their private recovery bundles are retained for review. Cell 36 enables
+manual audio/transcript review and Persian half-space scoring diagnostics.
+The user's supervisor has proposed Continual Fine-tuning as the next research
+direction. Further training is paused pending its design. The official test
+set is reserved for final evaluation and quality acceptance remains open.
 
+- [Consolidated experiment results and selected checkpoint registry](docs/experiments/surt_cv27_phase1_status_2026-12-22.md)
 - [Active fine-tuning phases](phases.md) and [Persian roadmap](docs/PERSIAN_SURT_ROADMAP_FA.md)
 - [Current CV27 training runbook](docs/KAGGLE_SURT_CV27_PHASE1_FA.md)
 - [Fixed Persian BPE](assets/lang_bpe_500_fa/README.md) and [tokenizer pipeline](tokenizer_pipeline/README.md)
@@ -65,6 +67,10 @@ mixture, Persian text, manifest, state and metric utilities live in
 | 21–28 | RNN-T head transfer and joint recognizer training through epoch 7 |
 | 29–31 | Checkpoint and decoding review, then epoch 8 SpecAugment experiment |
 | [32](notebooks/32_persian_surt_cv27_dev_review_kaggle.ipynb) | Evaluate checkpoints on fresh CV27 dev speakers |
+| Cells 33, 33B, 33C | Review errors, inventory validated audio, and prepare added training clips |
+| Cell 34 | Prepared speed-perturbation control, deferred |
+| Cell 35 | Four completed expanded-data passes |
+| Cell 36 | Manual inspection of saved Dev audio and predictions |
 
 The original data/native-export scaffolds are notebooks 11–14. Consult the
 [notebook guide](docs/KAGGLE_NOTEBOOK_GUIDE.md) and the experiment's own pins for
