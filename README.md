@@ -26,10 +26,15 @@ The latest checkpoint is step 109,881 from pass 4, with dev WER 56.13% and the
 best small-validation greedy WER of 44.58% (703/1,577). Both full checkpoints
 and their private recovery bundles are retained for review. Cell 36 enables
 manual audio/transcript review and Persian half-space scoring diagnostics.
-The user's supervisor has proposed Continual Fine-tuning as the next research
-direction. Further training is paused pending its design. The official test
-set is reserved for final evaluation and quality acceptance remains open.
+The researcher has approved the bilingual continual fine-tuning design proposed
+with their supervisor. The new study starts from the official English checkpoint.
+Four speech groups have been selected. Dataset preparation, bilingual tokenizer
+construction and the original-model baseline precede training. The initial plan
+uses four duration-weighted stages from 80/20 English/Persian to 50/50, with
+optional further stages subject to validation and English retention. The official
+test remains reserved for final evaluation.
 
+- [Approved bilingual continual fine-tuning guide](docs/PERSIAN_SURT_CONTINUAL_FINETUNING_FA.md) and [dataset/tokenizer static review](docs/experiments/surt_cft_dataset_tokenizer_review_2026-12-22.md)
 - [Consolidated experiment results and selected checkpoint registry](docs/experiments/surt_cv27_phase1_status_2026-12-22.md)
 - [Active fine-tuning phases](phases.md) and [Persian roadmap](docs/PERSIAN_SURT_ROADMAP_FA.md)
 - [Current CV27 training runbook](docs/KAGGLE_SURT_CV27_PHASE1_FA.md)
@@ -41,10 +46,10 @@ set is reserved for final evaluation and quality acceptance remains open.
 ## Fine-tuning pipeline
 
 1. Adapt the single-speaker Persian recognizer with the SURT Base architecture
-   and fixed Persian BPE. Select its checkpoint on validation/dev.
+   and audited bilingual vocabulary in the new continual fine-tuning study. Select its checkpoint on validation/dev using both languages.
 2. Prepare word-aligned, speaker/source-disjoint Persian mixtures with measured
    overlap, source references and recipe-compatible targets using FastMSS.
-3. Transfer the selected recognizer into full SURT and fine-tune on Persian
+3. Transfer the selected recognizer into full SURT and fine-tune on Persian and English replay
    mixtures using the pinned Icefall recipe, HEAT assignments and its RNN-T,
    mask-estimation and encoder-CTC losses.
 4. Evaluate multi-talker Persian transcript quality with ORC-WER and measure
