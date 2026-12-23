@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "cv27": {
+    "filename": "common-voice-scripted-speech-27-0-persia-9d86e98b.tar.gz",
+    "archive_bytes": 11236660956,
+    "archive_sha256": "f71fd362846433376b529d3f2ce4258a4075d9da8fe2b0f4b12465c12672a65d",
+    "release": "cv-corpus-27.0-2026-09-11",
+    "locale": "fa",
+    "dataset_id": "cmu5xazgy00finq074vaqo1b3",
+    "license": "CC0-1.0",
+    "tsv_sha256": {
+      "clip_durations.tsv": "50e34e34b1b39232a99e7f99ee961188d5e7f09955def09b6952739b808a3014",
+      "dev.tsv": "aa1ac137850b21147c70ff8332e35178ba66c088d512eb7a2f361ac73cf4479f",
+      "test.tsv": "1884f5a19523e6a6d5df397179079def9d1d7c2774b432b835993baab11765c2",
+      "train.tsv": "7f407475c4cea0da7ba73dc87611d6efb9f57f2beb9f271d08f0797fd8c2b9bb",
+      "validated.tsv": "daea2096026dba6cd56dcbc3ca486fddfdfdf246f956339145d54f87a959dbf4"
+    },
+    "expected_records": {
+      "train": 30411,
+      "dev": 10755,
+      "test": 10755,
+      "validated": 341785
+    },
+    "expected_mp3_members": 395173,
+    "chunk_rows": 4096,
+    "max_clip_bytes": 67108864
+  },
+  "upstream": {
+    "neyshekar": {
+      "plan_id": "9e4757ba5671cd3fb5a08180",
+      "review_sha256": "88ea5cbf8598a8196544994f25f3cb149ab702eaa785fdc69b984ef57b79caa1",
+      "manifests": {
+        "PRIVATE-candidates.jsonl": "6a0d8faed5bdd9317e3c2b0303a2d2a39763027cd51393bef81309f48ef67cba",
+        "PRIVATE-noise.jsonl": "8dbe08f276c1e77bb42f3a60441688f44ffedade594f413f95107e14cb14af11"
+      },
+      "expected_raw_rows": {
+        "dev": 1886,
+        "test": 2149,
+        "train": 58244
+      },
+      "expected_tasks": 32
+    },
+    "librispeech": {
+      "plan_id": "7f2d74341625ee3c85158afd",
+      "review_sha256": "ebd4b5e6bb1a2e00fc94088cd01605475b020bf3c2680e531a877c264d2c7840",
+      "manifests": {
+        "PRIVATE-candidates.jsonl": "80819f1af53aa98deaca53b0f75b559806261e0ccd72eacde24c2ef385e5ab81",
+        "PRIVATE-noise.jsonl": "8dbe08f276c1e77bb42f3a60441688f44ffedade594f413f95107e14cb14af11"
+      },
+      "expected_raw_rows": {
+        "dev": 2703,
+        "test": 2620,
+        "train": 132553
+      },
+      "expected_tasks": 69
+    },
+    "gigaspeech": {
+      "plan_id": "2d2a08baab34b9f3838c694b",
+      "review_sha256": "7a4f04159718ffc2782581fabff31ef3c874f777cb7a857589c34739c0016c48",
+      "manifests": {
+        "PRIVATE-candidates.jsonl": "ab02f9bf7dd32d838d496052773cacbf82a1187c2906fc1e2ae282428babf036",
+        "PRIVATE-noise.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "expected_raw_rows": {
+        "dev": 6750,
+        "test": 25619,
+        "train": 230068
+      },
+      "expected_tasks": 19
+    }
+  },
+  "quality_proxy_db": [
+    10,
+    20
+  ],
+  "review_samples_per_group_split": 12,
+  "prompt_overlap_policy": "retain_and_report_pending_panel_review",
+  "kaggle_storage": {
+    "session_gb": 18,
+    "output_limit_gib": 12,
+    "reserve_gib": 2
+  }
+}
