@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "assembly_attempt": "assembly-08600fca88d4",
+  "assembly_report_sha256": "da3a4ff21b7f892ff726a27852c9c0d069636a9aa1b382a232ad2284e578174d",
+  "assembly_manifests": {
+    "PRIVATE-noise.jsonl": "8dbe08f276c1e77bb42f3a60441688f44ffedade594f413f95107e14cb14af11",
+    "PRIVATE-review-queue.jsonl": "4b28e53b63e64ab9d034beb55456c044f6109f9bc8b69b41909fa8f1c7a8ca87",
+    "PRIVATE-unified-candidates.jsonl": "021126ff644e27a64ca376055a20a8369bdb27ad61cf803bb0ba1c02038918b5"
+  },
+  "assembly_code_sha256": {
+    "assemble_data.py": "4e1f744dcfd942e1ef20cdb8e8df9a2855849df58c79a3685a79c30bd20a469a",
+    "cft_assembly_audio.py": "f0265d359c8bc115e3c0be2ac500d3f8fb02220ec249dd3ece8b592d13dd1917",
+    "cft_audio.py": "c4332054c36299a8907f7a63ffad0308ff6e82dafabc86a10e47724cebfa23f3",
+    "cft_mounted_audio.py": "cae6cb9cf78b815e742b9bc5b28769dfc28975c76038c22ba6bc5fe4f0f6240f",
+    "prepare_data.py": "757c18f4c1ac735366e86c3acff1b57cc873f15bee9fa2e0e3bbccc3d532fb3b"
+  },
+  "assembly_variant_rows": 843953,
+  "assembly_base_rows": 706078,
+  "seed": 20261223,
+  "train_review_per_stratum": 8,
+  "panel_size_per_group_split": 64,
+  "en_noisy_natural_per_split": 32,
+  "review_batch_size": 12,
+  "prompt_policy": "retain_train_prompts_balance_CV27_panels_by_exact_seen_status_where_available",
+  "reject_reasons": [
+    "reference_mismatch",
+    "multiple_speakers",
+    "unintelligible",
+    "condition_mismatch",
+    "other"
+  ],
+  "reserve_gib": 2
+}
