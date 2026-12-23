@@ -1,13 +1,64 @@
 """Read the four-group catalogue without copying source corpora into working."""
 
+import io
+import math
 from pathlib import Path
 
+import numpy as np
+import soundfile as sf
+from scipy.signal import resample_poly
+
 if __package__:
-    from .cft_audio import decode_pcm, digest, render_noise
+    from .cft_audio import InvalidRecord, SAMPLE_RATE, digest, render_noise
     from .cft_mounted_audio import MountedAudioReader
 else:
-    from cft_audio import decode_pcm, digest, render_noise
+    from cft_audio import InvalidRecord, SAMPLE_RATE, digest, render_noise
     from cft_mounted_audio import MountedAudioReader
+
+
+def decode_cv27_mp3(data, *, max_seconds):
+    """Use decoded MP3 samples, not the estimated container frame count.
+
+    Keep the common CFT 16 kHz PCM16 quantization and quality statistics.
+    Bound the read so an overly long clip cannot consume excessive memory.
+    """
+    try:
+        with sf.SoundFile(io.BytesIO(data)) as stream:
+            rate, channels, header_frames = stream.samplerate, stream.channels, stream.frames
+            if rate <= 0 or channels < 1:
+                raise InvalidRecord("invalid_source_rate_or_channels")
+            wave = stream.read(int(max_seconds * rate) + 1, dtype="float32", always_2d=True)
+    except (sf.LibsndfileError, RuntimeError) as error:
+        raise InvalidRecord("audio_decode_failure") from error
+    frames = len(wave)
+    if frames < 1 or frames > int(max_seconds * rate):
+        raise InvalidRecord("invalid_decoded_duration")
+    if wave.shape != (frames, channels) or not np.isfinite(wave).all():
+        raise InvalidRecord("invalid_decoded_waveform")
+    wave = wave.mean(axis=1, dtype=np.float32)
+    if rate != SAMPLE_RATE:
+        divisor = math.gcd(rate, SAMPLE_RATE)
+        wave = resample_poly(wave, SAMPLE_RATE // divisor, rate // divisor)
+    expected = math.ceil(frames * SAMPLE_RATE / rate)
+    if len(wave) != expected or not np.isfinite(wave).all():
+        raise InvalidRecord("resample_length_or_finite_failure")
+    clipped = float(np.mean(np.abs(wave) >= 0.999))
+    pcm = np.rint(np.clip(wave, -1.0, 32767 / 32768) * 32768).astype("<i2")
+    scaled = pcm.astype(np.float64) / 32768
+    rms = math.sqrt(float(np.mean(scaled ** 2)))
+    frame_length = SAMPLE_RATE // 50
+    frame_count = len(scaled) // frame_length
+    floor_dbfs = None
+    if frame_count:
+        frame_power = np.mean(scaled[:frame_count * frame_length].reshape(frame_count, frame_length) ** 2, axis=1)
+        floor_dbfs = float(10 * np.log10(max(float(np.quantile(frame_power, 0.1)), 1e-24)))
+    return pcm, {"original_sample_rate": rate, "original_channels": channels, "original_samples": frames,
+                 "mp3_header_frames": header_frames, "mp3_decoded_frames": frames,
+                 "mp3_header_frame_difference": header_frames - frames,
+                 "sample_rate": SAMPLE_RATE, "num_samples": len(pcm), "duration": len(pcm) / SAMPLE_RATE,
+                 "rms_dbfs": 20 * math.log10(max(rms, 1e-12)), "low_energy_frame_dbfs_p10": floor_dbfs,
+                 "clipped_fraction": clipped, "waveform_sha256": digest(pcm.tobytes()),
+                 "original_sha256": digest(data), "decoder": "cv27_mp3_actual_frames_v2"}
 
 
 class AssemblyAudioReader(MountedAudioReader):
@@ -36,7 +87,7 @@ class AssemblyAudioReader(MountedAudioReader):
             data = self.extracted[folder][name].read_bytes()
         if len(data) != row["audio_bytes"] or digest(data) != row["original_sha256"]:
             raise ValueError(f"CV27 audio content differs: {row['id']}")
-        pcm, facts = decode_pcm(data, max_seconds=row["max_seconds"])
+        pcm, facts = decode_cv27_mp3(data, max_seconds=row["max_seconds"])
         if facts["waveform_sha256"] != row["waveform_sha256"] or facts["num_samples"] != row["num_samples"]:
             raise ValueError(f"CV27 waveform differs: {row['id']}")
         return pcm

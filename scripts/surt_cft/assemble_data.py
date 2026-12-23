@@ -15,6 +15,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import statistics
 import sys
 import tarfile
 import tempfile
@@ -24,10 +25,10 @@ import uuid
 import prepare_data as base
 try:
     from streaming_asr.datasets.cft_mounted_audio import locate_dataset
-    from streaming_asr.datasets.cft_assembly_audio import AssemblyAudioReader
+    from streaming_asr.datasets.cft_assembly_audio import AssemblyAudioReader, decode_cv27_mp3
 except ModuleNotFoundError:
     from cft_mounted_audio import locate_dataset
-    from cft_assembly_audio import AssemblyAudioReader
+    from cft_assembly_audio import AssemblyAudioReader, decode_cv27_mp3
 
 GIB = base.GIB
 SPLITS = base.SPLITS
@@ -214,6 +215,9 @@ def select_cv_records(tables, audio, durations, pin):
 
 def cft_roots(inputs, local):
     roots = [local]
+    predecessor = local.parent / "assembly"
+    if predecessor != local and (predecessor / "cv27-inventory.json").is_file():
+        roots.append(predecessor)
     for parent, dirs, names in os.walk(inputs):
         if "cft-plan.json" in names or "cv27-inventory.json" in names:
             roots.append(Path(parent))
@@ -233,20 +237,38 @@ def inventory(root, roots, archive, cfg, policy):
     start = time.monotonic()
     pin = cfg["cv27"]
     config_sha = base.digest(base.canonical(cfg))
+    policy_sha = base.digest(base.canonical(policy))
+    hashes = source_hashes()
+    recovery = cfg["cv27_decoder_recovery"]
+    predecessor = None
     for folder in roots:
         report_path = folder / "cv27-inventory.json"
         if report_path.is_file():
             report = base.load_json(report_path)
             index = folder / "PRIVATE-cv27-index.jsonl"
-            require(report["config_sha256"] == config_sha and report["archive_sha256"] == pin["archive_sha256"]
-                    and report["policy_sha256"] == base.digest(base.canonical(policy))
-                    and report["code_sha256"] == source_hashes()
+            require(report["archive_sha256"] == pin["archive_sha256"] and report["policy_sha256"] == policy_sha
                     and base.file_hash(index) == report["index_sha256"], "Saved CV27 inventory differs")
+            if base.digest(base.canonical(report)) == recovery["failed_inventory_sha256"]:
+                require(report["index_sha256"] == recovery["verified_index_sha256"], "Old index differs from reviewed evidence")
+                predecessor = (report, index)
+                continue
+            require(report["config_sha256"] == config_sha and report["code_sha256"] == hashes,
+                    "Saved CV27 inventory belongs to another source version")
             print(f"Reused verified CV27 inventory: {folder}", flush=True)
             if folder != root and not (root / "cv27-inventory.json").exists():
                 shutil.copyfile(index, root / index.name)
                 base.write_json(root / report_path.name, report)
             return report, root / index.name
+    if predecessor:
+        report, index = predecessor
+        target = root / index.name
+        shutil.copyfile(index, target)
+        require(base.file_hash(target) == recovery["verified_index_sha256"], "Recovered index SHA mismatch")
+        report = {**report, "config_sha256": config_sha, "code_sha256": hashes,
+                  "recovered_metadata_inventory_sha256": recovery["failed_inventory_sha256"]}
+        base.write_json(root / "cv27-inventory.json", report)
+        print("Reused verified CV27 metadata; the failed audio audit will not be reused.", flush=True)
+        return report, target
     tables, audio, durations = read_cv_inventory(archive, pin)
     rows = select_cv_records(tables, audio, durations, pin)
     index = root / "PRIVATE-cv27-index.jsonl"
@@ -294,11 +316,15 @@ def shard_files(folder, receipt, extension):
             require(len(names) == len(expected) and set(names) == expected, f"Incomplete extracted audio: {folder.name}")
 
 
-def cv_shards(roots, inventory_sha):
+def cv_shards(roots, inventory_sha, rejected_inventory_sha):
     shards, seen = {}, set()
     for root in roots:
+        ignored = 0
         for folder in sorted((root / "cv27-shards").glob("cv27-*")):
             receipt = base.load_json(folder / "receipt.json")
+            if receipt["inventory_sha256"] == rejected_inventory_sha:
+                ignored += 1
+                continue
             require(receipt["inventory_sha256"] == inventory_sha and receipt["shard_id"] == folder.name,
                     "CV27 shard belongs to a different inventory")
             if folder.name in shards:
@@ -310,6 +336,8 @@ def cv_shards(roots, inventory_sha):
                     "Duplicate or incomplete CV27 shard accounting")
             seen.update(ids)
             shards[folder.name] = folder
+        if ignored:
+            print(f"Preserved and ignored {ignored} shards from the failed MP3 decoder audit in {root}", flush=True)
     return shards, seen
 
 
@@ -320,7 +348,7 @@ def process_batch(root, items, inventory_sha, policy, cfg, max_output, reserve):
     shard_id = "cv27-" + uuid.uuid4().hex[:20]
     prior = sum(p.stat().st_size for p in local.glob("*/audio.tar"))
     temporary = Path(tempfile.mkdtemp(prefix=".pending-", dir=local))
-    retained, excluded = 0, 0
+    retained, excluded, attempted, decoded = 0, 0, 0, 0
     try:
         with (tarfile.open(temporary / "audio.tar", "w", format=tarfile.USTAR_FORMAT) as tar,
               (temporary / "manifest.jsonl").open("w", encoding="utf-8") as manifest,
@@ -331,8 +359,10 @@ def process_batch(root, items, inventory_sha, policy, cfg, max_output, reserve):
                 row = dict(row)
                 reason = row.pop("pre_exclusion")
                 if raw and (not reason or row["split"] in ("test", "dev")):
+                    attempted += 1
                     try:
-                        _, facts = base.decode_pcm(raw, max_seconds=policy["max_seconds"])
+                        _, facts = decode_cv27_mp3(raw, max_seconds=policy["max_seconds"])
+                        decoded += 1
                         require(facts["original_sha256"] == row["original_sha256"], "CV27 MP3 SHA differs")
                         row.update(facts)
                         reason = reason or base.eligibility(row, policy)
@@ -359,6 +389,7 @@ def process_batch(root, items, inventory_sha, policy, cfg, max_output, reserve):
                 tar.addfile(info, io.BytesIO(raw))
                 base.write_row(manifest, row)
                 retained += 1
+        require(not attempted or decoded > 0, "Every attempted MP3 failed decoding in this shard; inspect the decoder before retrying")
         files = {name: {"bytes": (temporary / name).stat().st_size, "sha256": base.file_hash(temporary / name)}
                  for name in ("audio.tar", "manifest.jsonl", "exclusions.jsonl")}
         require(retained+excluded == len(items), "CV27 shard row accounting mismatch")
@@ -376,10 +407,74 @@ def process_batch(root, items, inventory_sha, policy, cfg, max_output, reserve):
             shutil.rmtree(temporary)
 
 
+def probe_cv_decoder(root, roots, archive, cfg, policy):
+    """Compare the old and corrected decoder on real, train-only CV27 clips."""
+    report, index = inventory(root, roots, archive, cfg, policy)
+    per_origin = cfg["cv27_decoder_recovery"]["probe_clips_per_train_origin"]
+    origins = ("train.tsv", "validated.tsv")
+    candidates = {row["name"]: row for row in base.records(index)
+                  if row["split"] == "train" and not row["pre_exclusion"] and row["origin"] in origins}
+    results = {origin: {"attempted": 0, "legacy_errors": Counter(), "legacy_decoded": 0,
+                        "corrected_errors": Counter(), "corrected_decoded": 0, "accepted": 0,
+                        "header_differences": [], "duration_errors_ms": []} for origin in origins}
+    prefix = f"{cfg['cv27']['release']}/{cfg['cv27']['locale']}/clips/"
+    with tarfile.open(archive, "r|gz", bufsize=256*1024) as tar:
+        for member in tar:
+            name = member.name.removeprefix("./")
+            if not name.startswith(prefix) or name[len(prefix):] not in candidates:
+                continue
+            row = candidates[name[len(prefix):]]
+            result = results[row["origin"]]
+            if result["attempted"] >= per_origin:
+                continue
+            with tar.extractfile(member) as stream:
+                raw = stream.read()
+            require(len(raw) == row["original_bytes"] and base.digest(raw) == row["original_sha256"], "Probe MP3 hash mismatch")
+            result["attempted"] += 1
+            try:
+                base.decode_pcm(raw, max_seconds=policy["max_seconds"])
+                result["legacy_decoded"] += 1
+            except base.InvalidRecord as error:
+                result["legacy_errors"][str(error)] += 1
+            try:
+                _, facts = decode_cv27_mp3(raw, max_seconds=policy["max_seconds"])
+                result["corrected_decoded"] += 1
+                result["header_differences"].append(facts["mp3_header_frame_difference"])
+                if row["declared_seconds"] is not None:
+                    result["duration_errors_ms"].append(abs(facts["duration"] - row["declared_seconds"]) * 1000)
+                reason = base.eligibility({**row, **facts}, policy)
+                if reason:
+                    result["corrected_errors"][reason] += 1
+                else:
+                    result["accepted"] += 1
+            except base.InvalidRecord as error:
+                result["corrected_errors"][str(error)] += 1
+            if all(item["attempted"] >= per_origin for item in results.values()):
+                break
+    passed = all(item["attempted"] == per_origin and item["accepted"] > 0 for item in results.values())
+    for item in results.values():
+        differences = item.pop("header_differences")
+        errors = item.pop("duration_errors_ms")
+        item["header_frame_mismatches"] = sum(value != 0 for value in differences)
+        item["max_abs_frame_difference"] = max((abs(value) for value in differences), default=None)
+        item["median_abs_declared_duration_error_ms"] = statistics.median(errors) if errors else None
+        item["max_abs_declared_duration_error_ms"] = max(errors, default=None)
+    evidence = {"audit_sha256": base.digest(base.canonical(report)), "sample_policy": "first eligible train clips per origin in archive order",
+                "clips_per_origin": per_origin, "results": results, "passed": passed, "test_scored": False}
+    path = root / f"cv27-decoder-probe-{uuid.uuid4().hex[:12]}.json"
+    base.write_json(path, evidence)
+    print(json.dumps(evidence, indent=2), flush=True)
+    print(f"Share only aggregate probe report: {path}", flush=True)
+    require(passed, "Corrected decoder probe did not retain a valid clip from each train origin")
+
+
 def prepare_cv(root, roots, archive, cfg, policy, max_output, reserve):
     report, index = inventory(root, roots, archive, cfg, policy)
     audit_sha = base.digest(base.canonical(report))
-    _, completed = cv_shards(roots, audit_sha)
+    require(any(base.load_json(path).get("passed") is True and base.load_json(path).get("audit_sha256") == audit_sha
+                for folder in roots for path in folder.glob("cv27-decoder-probe-*.json")),
+            "Run section 4B and confirm the MP3 decoder probe before full audio preparation")
+    _, completed = cv_shards(roots, audit_sha, cfg["cv27_decoder_recovery"]["failed_inventory_sha256"])
     rows = {row["name"]: row for row in base.records(index)}
     require(completed <= {row["id"] for row in rows.values()}, "Unexpected completed CV27 item")
     pending = {key: row for key, row in rows.items() if row["id"] not in completed}
@@ -553,7 +648,8 @@ def assemble(root, roots, cfg, policy, libri_mount):
     inventory_report = base.load_json(root / "cv27-inventory.json")
     index = root / "PRIVATE-cv27-index.jsonl"
     require(base.file_hash(index) == inventory_report["index_sha256"], "CV27 inventory checksum mismatch")
-    cv_paths, seen = cv_shards(roots, base.digest(base.canonical(inventory_report)))
+    cv_paths, seen = cv_shards(roots, base.digest(base.canonical(inventory_report)),
+                              cfg["cv27_decoder_recovery"]["failed_inventory_sha256"])
     require(len(seen) == inventory_report["rows"], f"CV27 audio audit incomplete: {len(seen)}/{inventory_report['rows']}")
     plans, reports, catalogues, paths = load_upstream(roots, cfg, policy)
     paths.update(cv_paths)
@@ -562,6 +658,7 @@ def assemble(root, roots, cfg, policy, libri_mount):
     excluded_measured_seconds, excluded_declared_seconds, excluded_measured_rows = Counter(), Counter(), Counter()
     cv_quality_bands, cv_origin = Counter(), Counter()
     cv_origin_samples, cv_origin_speakers = Counter(), defaultdict(set)
+    cv_decoder_stats = defaultdict(Counter)
     # Protect every known held-out identity including audio omitted from a
     # previous source catalogue, plus the full CV27 audit index.
     for row in base.records(index):
@@ -572,6 +669,10 @@ def assemble(root, roots, cfg, policy, libri_mount):
                 if row.get("kind") != "noise":
                     add_protection(protected, row)
                 if folder.name in cv_paths:
+                    if row.get("decoder") == "cv27_mp3_actual_frames_v2":
+                        cv_decoder_stats[row["origin"]]["decoded_rows"] += 1
+                        if row["mp3_header_frame_difference"]:
+                            cv_decoder_stats[row["origin"]]["header_frame_mismatches"] += 1
                     if name == "manifest.jsonl":
                         candidates.append(row)
                         cv_quality_bands[row["energy_contrast_band"]] += 1
@@ -630,6 +731,9 @@ def assemble(root, roots, cfg, policy, libri_mount):
         keys[row["split"]].update((key, row[key]) for key in (*base.SPLIT_KEYS, "base_id") if row.get(key))
     require(not any(keys[a] & keys[b] for i, a in enumerate(SPLITS) for b in SPLITS[i+1:]),
             "Cross-split identity remains after catalogue assembly")
+    stats = group_statistics(variants)
+    missing_groups = [f"{g}/{s}" for g in stats for s in SPLITS if not stats[g][s].get("rows", 0)]
+    require(not missing_groups, f"Four-group assembly is incomplete; empty group/splits: {', '.join(missing_groups)}")
     out = root / f"assembly-{uuid.uuid4().hex[:12]}"
     out.mkdir()
     variants.sort(key=lambda row: (SPLITS.index(row["split"]), row["group"], row["id"]))
@@ -653,7 +757,6 @@ def assemble(root, roots, cfg, policy, libri_mount):
                 (preview_dir / name).write_bytes(base.flac_bytes(pcm))
                 previews.append({"group": group, "condition": condition, "samples": len(pcm),
                                  "waveform_sha256": base.digest(pcm.astype("<i2").tobytes()), "noise": evidence})
-    stats = group_statistics(variants)
     report = {"attempt": out.name, "cv27_inventory": inventory_report, "code_sha256": source_hashes(),
               "python": sys.version, "versions": {name: importlib.metadata.version(name) for name in
                                                     ("numpy", "scipy", "soundfile", "pyarrow", "huggingface_hub")},
@@ -670,6 +773,7 @@ def assemble(root, roots, cfg, policy, libri_mount):
                    "hours": selected_cv_samples[name]/base.SAMPLE_RATE/3600, "speaker_ids": len(selected_cv_speakers[name])}
                    for name, count in selected_cv_origin.items()},
               "cv27_energy_contrast_bands_before_global_dedup": dict(cv_quality_bands),
+              "cv27_decoder_diagnostics_by_origin": {name: dict(counter) for name, counter in cv_decoder_stats.items()},
               "cv27_exclusions_by_reason": dict(metadata_exclusions), "cv27_excluded_measured_seconds": dict(excluded_measured_seconds),
               "cv27_excluded_measured_rows": dict(excluded_measured_rows), "cv27_excluded_declared_seconds": dict(excluded_declared_seconds),
               "base_rows_selected": len(selected), "variant_rows": len(variants), "global_conflicts": dict(conflicts),
@@ -697,7 +801,7 @@ def assemble(root, roots, cfg, policy, libri_mount):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--action", choices=("inputs", "inventory", "prepare", "assemble"), required=True)
+    parser.add_argument("--action", choices=("inputs", "inventory", "probe", "prepare", "assemble"), required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--archive-override", default="")
@@ -719,6 +823,8 @@ def main():
         print(f"Verified prepared sources; CV27 archive at {archive} ({archive.stat().st_size:,} bytes)", flush=True)
     elif args.action == "inventory":
         inventory(root, roots, archive, cfg, policy)
+    elif args.action == "probe":
+        probe_cv_decoder(root, roots, archive, cfg, policy)
     elif args.action == "prepare":
         prepare_cv(root, roots, archive, cfg, policy, int(args.output_limit_gib * GIB), int(args.reserve_gib * GIB))
     else:

@@ -79,5 +79,12 @@
     "session_gb": 18,
     "output_limit_gib": 12,
     "reserve_gib": 2
+  },
+  "cv27_decoder_recovery": {
+    "failed_attempt": "assembly-19e5822d0634",
+    "failed_report_sha256": "2936c1a1052bcade8039341e2bbef56640c8bf061d2cae7856077fdc3065dd36",
+    "failed_inventory_sha256": "a2433b3b4d9c0dfe8bb42999bec2dbf4e1f21dd2c564bad60b16934271431864",
+    "verified_index_sha256": "5356bcae85c9c9afae5441e4c9c4ef810d41a7a9699c908d8f8a698143869929",
+    "probe_clips_per_train_origin": 16
   }
 }
