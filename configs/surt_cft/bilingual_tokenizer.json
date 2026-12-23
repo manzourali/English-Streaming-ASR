@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "data_freeze_id": "0de92b33faab37936cdde5b9a02969b88f8b56410340376f44b0505883066fd0",
+  "data_freeze_report_sha256": "2c8935b872514e6df485153eff0175c005db94993b9dd5922169ae24a1c8a1c0",
+  "train_freeze_id": "bd6507fd1d26eec36e0e99851d8a2589127e4b8b39ab95c93b5d07b43ed8d733",
+  "manifest_sha256": {
+    "PRIVATE-dev.jsonl": "91e655b5b8e9b04b9e351d15aaac3de9b582b1dc03a0dbeb3fa005f8ae7064b1",
+    "PRIVATE-noise.jsonl": "8dbe08f276c1e77bb42f3a60441688f44ffedade594f413f95107e14cb14af11",
+    "PRIVATE-test.jsonl": "e46bb4dd37867cf732ad692ab781779650b86a46cfbb41eb3d7061b539d6af5e",
+    "PRIVATE-train.jsonl": "b2b27805f714a335c49af2e349e5c5abaccf0e4da4110f172aa8e042ccbec018"
+  },
+  "expected_train_rows": 765933,
+  "expected_unique_train_base_rows": 633382,
+  "expected_train_by_group": {
+    "EN-clean": 132552,
+    "EN-noisy": 299061,
+    "FA-clean": 276438,
+    "FA-noisy": 57882
+  },
+  "expected_unique_train_by_language": {
+    "fa": 334320,
+    "en": 299062
+  },
+  "expected_dev_rows": 256,
+  "english": {
+    "repo": "desh2608/icefall-surt-libricss-dprnn-zipformer",
+    "revision": "5413ea7aac8d667d36127260ce5fa54253d74270",
+    "size": 500,
+    "sha256": {
+      "bpe.model": "c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5",
+      "tokens.txt": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb"
+    },
+    "disambiguation": [
+      "#0",
+      "#1"
+    ]
+  },
+  "historical_persian": {
+    "size": 500,
+    "sha256": {
+      "bpe.model": "fa7d926a4cedcb84ce1fc1eecdeb9d108ada7144880b7a9a57ac0b3365f26fd2",
+      "tokens.txt": "4ea8b93caa043eb15508ba3d2322c8a5a660158cf83da0550d5c5d2e4f64acea"
+    }
+  },
+  "special_ids": {
+    "<blk>": 0,
+    "<sos/eos>": 1,
+    "<unk>": 2
+  },
+  "persian_trainer": {
+    "model_type": "bpe",
+    "vocab_size": 500,
+    "character_coverage": 0.9995,
+    "input_sentence_size": 0,
+    "shuffle_input_sentence": false,
+    "num_threads": 1,
+    "normalization_rule_name": "identity",
+    "hard_vocab_limit": true,
+    "user_defined_symbols": [
+      "<blk>",
+      "<sos/eos>"
+    ],
+    "unk_id": 2,
+    "bos_id": -1,
+    "eos_id": -1,
+    "pad_id": -1,
+    "max_sentence_length": 16384,
+    "byte_fallback": false
+  },
+  "mandatory_characters": "ابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهی‌۰۱۲۳۴۵۶۷۸۹0123456789",
+  "preserve_if_observed": "آءأإؤئۀًٌٍَُِّْٕٓٔ،؛؟«»٫٬.,;!?٠١٢٣٤٥٦٧٨٩'\"-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  "icefall_revision": "f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1",
+  "english_surt_checkpoint_sha256": "919bb9454526fb9ad963eb5a4168940a43c3b8331017a1c9ade477197c7072d4",
+  "encoder_frame_estimate": {
+    "sample_rate": 16000,
+    "fbank_shift_samples": 160,
+    "snip_edges": false,
+    "formula": "(((fbank_frames - 7) // 2) + 1) // 2"
+  },
+  "reserve_gib": 2,
+  "private_issue_examples_per_group": 20,
+  "official_single_speaker_checkpoint": {
+    "asset": "exp/zipformer_base.pt",
+    "sha256": "4ed42fcc452e23d0ebbf0592de511dadac56283e5dd7eb247d9e662e0943b2d7",
+    "bytes": 331620891
+  }
+}

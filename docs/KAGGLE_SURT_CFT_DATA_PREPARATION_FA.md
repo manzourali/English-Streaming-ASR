@@ -123,3 +123,7 @@ RESERVE_GIB = 2
 7. Save Version with Files بگیرید. `PRIVATE-train.jsonl` در ریشهٔ `quality-freeze` و `PRIVATE-dev.jsonl` / `PRIVATE-test.jsonl` / `PRIVATE-noise.jsonl` در پوشهٔ `freeze-*` قرار دارند. تنها `data-freeze.json` را برای مرور ارسال کنید. برای ادامهٔ مرور در سشن تازه، علاوه بر ورودی‌های اصلی، آخرین خروجی خصوصی ۴۱ را attach کنید، بخش‌های ۱–۳ را اجرا کنید و مرور مرحلهٔ باقی‌مانده را انجام دهید. تصمیم‌های قبلی، طرح‌ها و manifest Train فریز‌شده دوباره استفاده می‌شوند. صوت اصلی datasetها کپی نمی‌شود. پس از گزارش معتبر، گام Tokenizer Compatibility از متن Train و با dedup در سطح `base_id` شروع خواهد شد.
 
 زمان تخمینی اولیهٔ اعتبارسنجی ورودی‌ها و برنامه‌ریزی حدود ۵–۱۵ دقیقه یا بیشتر بسته به I/O است و مدت واقعی ثبت نشده است. مرور انسانی حدود ۳۰–۶۰ دقیقه یا بیشتر بسته به تعداد ردها و سرعت شنیدن برآورد می‌شود. این زمان با تعداد batchها از گزارش زنده دقیق‌تر خواهد شد. کد orchestration در [quality_freeze.py](../scripts/surt_cft/quality_freeze.py) و generator در [make_quality_notebook.py](../scripts/surt_cft/make_quality_notebook.py) است.
+
+### نتیجهٔ نهایی فریز
+
+بخش‌های ۶ و ۷ نوت‌بوک ۴۱ در Kaggle تکمیل شدند. گزارش [مرور فریز](experiments/surt_cft_quality_freeze_review_2026-12-23.md) چهار پنل ۶۴ کلیپی در هر یک از Dev/Test، ۷۶۵٬۹۳۳ variant Train شامل ۶۳۳٬۳۸۲ ضبط پایه و ۳۸۴٫۰۲ ساعت Train فارسی یکتا را ثبت کرده است. مرحلهٔ ۴۲ طبق [راهنمای توکنایزر دوزبانه](KAGGLE_SURT_CFT_BILINGUAL_TOKENIZER_FA.md) فقط به خروجی متنی خصوصی نوت‌بوک ۴۱ به‌عنوان Input نیاز دارد.
