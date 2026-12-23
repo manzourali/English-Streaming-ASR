@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "seed": 20261223,
+  "icefall_revision": "f8c8578c9dbfa1183cc949b89b5d21bd33aa2ce1",
+  "model_repo": "desh2608/icefall-surt-libricss-dprnn-zipformer",
+  "model_revision": "5413ea7aac8d667d36127260ce5fa54253d74270",
+  "official_asset": "exp/surt_base/pretrained.pt",
+  "official_sha256": "919bb9454526fb9ad963eb5a4168940a43c3b8331017a1c9ade477197c7072d4",
+  "source_sha256": {
+    "egs/libricss/SURT/dprnn_zipformer/train.py": "e3c5f6b4d453ec6ed31a69ee140a8187501d0a9fe87fb2d9871de410ade59b5d",
+    "egs/libricss/SURT/dprnn_zipformer/model.py": "f16830b5c687f6f55c755358f6011db9a1698535994e0fdffa3d4bc00f86c40f",
+    "egs/libricss/SURT/dprnn_zipformer/pretrained.py": "4d20478b543c23cbfeab99df2ae1f9eb581004e48cedc3c14ba75595ec583d6e",
+    "egs/librispeech/ASR/pruned_transducer_stateless7_streaming/train.py": "76db343ab04c7886b36b62a2e388c4f87978afcd4bbcb159a260b967658705f4",
+    "egs/librispeech/ASR/pruned_transducer_stateless7_streaming/zipformer.py": "6538d99afea900f6a957d26a1032e27139b01b3745487a84f514a48bfdd981e3",
+    "egs/librispeech/ASR/pruned_transducer_stateless7/model.py": "06ba07200d5c0d71e30610f7a1de7392e254c90a6ecdc7c01ed5acdca05f3e54",
+    "egs/librispeech/ASR/pruned_transducer_stateless7/decoder.py": "40632fb0a0c42e2e61eb8a5b81801f96b56650706f4740dbcf09ddfb0f4f3146",
+    "egs/librispeech/ASR/pruned_transducer_stateless7/joiner.py": "f8470d5c86804a3c3cf49f87e2c39a336da218fcf30d19be65203700bbcbf9d0",
+    "egs/librispeech/ASR/pruned_transducer_stateless2/beam_search.py": "1e47f70f0e0e276bb8ebc60ecefce45a6497b29bf19392795380c4a8b2ea6cc0",
+    "egs/libricss/SURT/dprnn_zipformer/beam_search.py": "d7765b98d65d10c60dd884a09ab9cf94cbed0c9b1558ee67d8ed8123d2d63d8d"
+  },
+  "model_args": [
+    "--context-size",
+    "2",
+    "--num-mask-encoder-layers",
+    "4",
+    "--mask-encoder-dim",
+    "256",
+    "--mask-encoder-segment-size",
+    "32",
+    "--num-encoder-layers",
+    "2,2,2,2,2",
+    "--feedforward-dims",
+    "768,768,768,768,768",
+    "--nhead",
+    "8,8,8,8,8",
+    "--encoder-dims",
+    "256,256,256,256,256",
+    "--attention-dims",
+    "192,192,192,192,192",
+    "--encoder-unmasked-dims",
+    "192,192,192,192,192",
+    "--zipformer-downsampling-factors",
+    "1,2,4,8,2",
+    "--cnn-module-kernels",
+    "31,31,31,31,31",
+    "--use-joint-encoder-layer",
+    "lstm",
+    "--decoder-dim",
+    "512",
+    "--joiner-dim",
+    "512",
+    "--decode-chunk-len",
+    "32",
+    "--num-left-chunks",
+    "4",
+    "--short-chunk-size",
+    "50"
+  ],
+  "data_freeze_id": "0de92b33faab37936cdde5b9a02969b88f8b56410340376f44b0505883066fd0",
+  "data_freeze_report_sha256": "2c8935b872514e6df485153eff0175c005db94993b9dd5922169ae24a1c8a1c0",
+  "manifest_sha256": {
+    "PRIVATE-dev.jsonl": "91e655b5b8e9b04b9e351d15aaac3de9b582b1dc03a0dbeb3fa005f8ae7064b1",
+    "PRIVATE-noise.jsonl": "8dbe08f276c1e77bb42f3a60441688f44ffedade594f413f95107e14cb14af11"
+  },
+  "assembly_report_sha256": "da3a4ff21b7f892ff726a27852c9c0d069636a9aa1b382a232ad2284e578174d",
+  "upstream_plans": {
+    "neyshekar": "9e4757ba5671cd3fb5a08180",
+    "librispeech": "7f2d74341625ee3c85158afd",
+    "gigaspeech": "2d2a08baab34b9f3838c694b"
+  },
+  "tokenizer_sha256": "a9992d33273c125ec4f9a7232c93cd6d340978481c7ed6dca4861d613db5a067",
+  "tokenizer_report_sha256": "85b361136c3be928f58015e098460d201434566291958eec9db2ac9a400cbbd5",
+  "tokenizer_zip_sha256": "5234a59ae000a6ac5c085a8dae10dffb24ab8bdee94025508adad4afcb6bb456",
+  "english_assets_sha256": {
+    "bpe.model": "c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5",
+    "tokens.txt": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb"
+  },
+  "vocab_sizes": {
+    "A0": 500,
+    "A0+": 973
+  },
+  "groups": [
+    "FA-clean",
+    "FA-noisy",
+    "EN-clean",
+    "EN-noisy"
+  ],
+  "dev_per_group": 64,
+  "decode": {
+    "method": "greedy_search",
+    "max_symbols_per_frame": 1,
+    "precision": "float32",
+    "batch_size": 1,
+    "blank_id": 0,
+    "unk_id": 2,
+    "sos_eos_id": 1,
+    "english_logit_atol": 0.0001,
+    "english_logit_rtol": 1e-05
+  },
+  "reserve_gib": 2
+}
