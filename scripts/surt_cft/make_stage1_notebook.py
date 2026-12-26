@@ -1,4 +1,4 @@
-"""Generate private standalone Notebook 44 for bounded, resumable Stage 1 CFT."""
+"""Generate private standalone Notebook 44 for bounded, resumable CFT stages."""
 
 import json
 from make_notebooks import ROOT, SETUP, cell, embedded_source
@@ -8,21 +8,28 @@ SOURCES = {**BASE_SOURCES, "stage1_pcm.py": ROOT / "scripts/surt_cft/stage1_pcm.
            "stage1_data.py": ROOT / "scripts/surt_cft/stage1_data.py",
            "stage1_train.py": ROOT / "scripts/surt_cft/stage1_train.py"}
 
+STAGE_SETTINGS = """STAGE = "S2"  # S1 through S7. Use the same settings in all CPU and GPU sessions.
+MIX_PCT = None  # Optional [EN-clean, EN-noisy, FA-clean, FA-noisy], integers totaling 100.
+STAGE_HOURS = 500.0
+BLOCK_HOURS = 10.0
+PLAN_OVERRIDE = ""  # Optional path to a matching plan/stage1-plan.json.
+"""
+
 SETTINGS = '''from pathlib import Path
 import os
+import json
 import re
 import uuid
 os.umask(0o077)
-RUN_ID = globals().get("RUN_ID", "stage1-" + uuid.uuid4().hex[:12])
+''' + STAGE_SETTINGS + '''RUN_ID = globals().get("RUN_ID", STAGE.lower() + "-" + uuid.uuid4().hex[:12])
 if not re.fullmatch(r"[a-z0-9][a-z0-9-]{5,63}", RUN_ID):
     raise ValueError("Choose a unique, path-safe RUN_ID")
 INPUT_ROOT = Path("/kaggle/input")
-STAGE_HOURS = 500.0  # Total audio exposure planned for Stage 1; freeze before training.
-BLOCK_HOURS = 10.0   # Audio hours per durable block; freeze before training.
-BLOCKS_THIS_RUN = 1  # First run: one genuine training block. Increase after reviewing it.
+BLOCKS_THIS_RUN = 50  # Train all remaining blocks, or set 15 for a shorter invocation.
+PARENT_REVIEW_OVERRIDE = ""  # Optional previous completed stage1-review.json.
 SESSION_HOURS = 18.0 # Maximum wall-clock time per invocation, checked at block boundaries.
 RESUME_STAGE1 = False  # True only when attaching the previous Notebook 44 output in a fresh session.
-USE_PCM_CACHE = False  # Set True for the mounted Notebook 45 cache.
+USE_PCM_CACHE = True  # Discover all matching Notebook 45 outputs.
 PCM_REPORT_OVERRIDE = ""  # Optional exact path to pcm-cache-review.json.
 RESUME_REPORT_OVERRIDE = "" # Exact stage1-progress.json if mounted predecessor is ambiguous.
 INIT_REVIEW_OVERRIDE = ""   # Exact reviewed stage1-init-review.json if needed.
@@ -30,7 +37,7 @@ TRAIN_MANIFEST_OVERRIDE = ""
 FREEZE_REPORT_OVERRIDE = ""
 TOKENIZER_OVERRIDE = ""  # Optional exact path to the Notebook 42 bilingual-surt-tokenizer.zip.
 LIBRI_OVERRIDE = ""
-print(f"Run {RUN_ID} | planned {STAGE_HOURS} audio hours | blocks {BLOCK_HOURS} h | this invocation {BLOCKS_THIS_RUN} blocks", flush=True)
+print(f"Run {RUN_ID} | {STAGE} | planned {STAGE_HOURS} audio hours | blocks {BLOCK_HOURS} h | this invocation {BLOCKS_THIS_RUN} blocks", flush=True)
 '''
 
 PREPARE = '''DEV_CACHE = Path("/tmp/cft-stage1-dev") / RUN_ID
@@ -43,7 +50,7 @@ if not FREEZE_SOURCE:
     freeze_pin = json.loads((SOURCE_DIR / "baseline.json").read_text())
     candidates = []
     for parent, directories, files in os.walk(INPUT_ROOT):
-        directories[:] = [d for d in directories if d not in ("shards", "cv27-shards", "LibriSpeech", "clips", "source", "logs", "PRIVATE-blocks", "review-batches", "train-clean-100", "train-clean-360", "dev-clean", "test-clean")]
+        directories[:] = [d for d in directories if d not in ("shards", "cv27-shards", "LibriSpeech", "clips", "source", "logs", "PRIVATE-blocks", "review-batches", "train-clean-100", "train-clean-360", "dev-clean", "test-clean", "pcm")]
         if {"data-freeze.json", "PRIVATE-dev.jsonl", "PRIVATE-noise.jsonl"} <= set(files):
             path = Path(parent) / "data-freeze.json"
             if hashlib.sha256(path.read_bytes()).hexdigest() == freeze_pin["data_freeze_report_sha256"]:
@@ -57,11 +64,15 @@ run_logged([str(PYTHON), "-u", str(SOURCE_DIR / "baseline_data.py"),
             "--tokenizer-override", TOKENIZER_OVERRIDE, "--libri-override", LIBRI_OVERRIDE], "prepare-dev", ENV)
 command = [str(PYTHON), "-u", str(SOURCE_DIR / "stage1_data.py"), "--action", "prepare",
            "--root", str(ROOT), "--inputs", str(INPUT_ROOT), "--source", str(SOURCE_DIR), "--cache", str(TRAIN_CACHE),
+           "--stage", STAGE, "--mix", json.dumps(MIX_PCT), "--plan-override", PLAN_OVERRIDE,
+           "--parent-override", PARENT_REVIEW_OVERRIDE,
            "--stage-hours", str(STAGE_HOURS), "--block-hours", str(BLOCK_HOURS),
            "--init-override", INIT_REVIEW_OVERRIDE, "--train-override", TRAIN_MANIFEST_OVERRIDE,
            "--resume-override", RESUME_REPORT_OVERRIDE, "--libri-override", LIBRI_OVERRIDE]
 if RESUME_STAGE1:
     command.append("--resume")
+if USE_PCM_CACHE:
+    command.append("--cached")
 run_logged(command, "prepare-stage1", ENV)
 print("Prepared plan:", ROOT / "stage1-plan-review.json", flush=True)
 '''
@@ -112,25 +123,61 @@ check_stage1_gpu()
 '''
 
 RUNNER = '''def execute_stage1(action):
+    if ROOT.name != RUN_ID:
+        raise RuntimeError("RUN_ID changed. Repeat sections 2–4 before training.")
     plan = json.loads((ROOT / "plan/stage1-plan.json").read_text())
-    if plan["stage_hours"] != STAGE_HOURS or plan["block_hours"] != BLOCK_HOURS:
-        raise ValueError("Stage budget differs from frozen plan; restore the original settings or make a fresh run")
-    if USE_PCM_CACHE:
-        if not (ROOT / "stage1-progress.json").is_file():
-            raise RuntimeError("Restore the prior Notebook 44 run in section 3 before using a PCM cache.")
-        cache_action = "stage" if action == "train" else "summarize"
-        run_logged([str(PYTHON), "-u", str(SOURCE_DIR / "stage1_pcm.py"), "--action", cache_action,
+    if plan["stage"] != STAGE or plan["stage_hours"] != STAGE_HOURS or plan["block_hours"] != BLOCK_HOURS:
+        raise ValueError("Restore the frozen stage settings or start a fresh run.")
+    options = ["--stage", STAGE, "--mix", json.dumps(MIX_PCT),
+               "--stage-hours", str(STAGE_HOURS), "--block-hours", str(BLOCK_HOURS)]
+    if USE_PCM_CACHE and action == "report":
+        run_logged([str(PYTHON), "-u", str(SOURCE_DIR / "stage1_pcm.py"), "--action", "summarize",
                     "--root", str(ROOT), "--inputs", str(INPUT_ROOT), "--source", str(SOURCE_DIR),
-                    "--cache", str(TRAIN_CACHE), "--plan-id", plan["plan_id"], "--override", PCM_REPORT_OVERRIDE,
-                    "--count", str(BLOCKS_THIS_RUN)], f"pcm-{cache_action}", ENV)
-    run_logged([str(GPU_PYTHON), "-u", str(SOURCE_DIR / "stage1_train.py"), "--action", action,
-                "--root", str(ROOT), "--inputs", str(INPUT_ROOT), "--source", str(SOURCE_DIR), "--icefall", str(ICE),
-                "--cache", str(TRAIN_CACHE), "--dev-cache", str(DEV_CACHE), "--audio-python", str(PYTHON),
-                "--audio-ld-library-path", ENV.get("LD_LIBRARY_PATH", ""),
-                "--blocks-this-run", str(BLOCKS_THIS_RUN), "--session-hours", str(SESSION_HOURS)], action, GPU_ENV)
+                    "--cache", str(TRAIN_CACHE), "--plan-id", plan["plan_id"], *options], "pcm-summarize", ENV)
+    command = [str(GPU_PYTHON), "-u", str(SOURCE_DIR / "stage1_train.py"), "--action", action,
+               "--root", str(ROOT), "--inputs", str(INPUT_ROOT), "--source", str(SOURCE_DIR), "--icefall", str(ICE),
+               "--cache", str(TRAIN_CACHE), "--dev-cache", str(DEV_CACHE), "--audio-python", str(PYTHON),
+               "--audio-ld-library-path", GPU_ENV.get("LD_LIBRARY_PATH", ""),
+               "--blocks-this-run", str(BLOCKS_THIS_RUN), "--session-hours", str(SESSION_HOURS), *options]
+    if USE_PCM_CACHE:
+        command.extend(["--use-pcm-cache", "--override", PCM_REPORT_OVERRIDE])
+    run_logged(command, action, GPU_ENV)
 
 execute_stage1("train")'''
 
+REVIEW = '''import json
+
+review = json.loads((ROOT / "stage1-review.json").read_text())
+history = review["history"]
+groups = ("FA-clean", "FA-noisy", "EN-clean", "EN-noisy")
+print(f"{review['identity']['stage']} | {review['completed_blocks']}/{review['planned_blocks']} blocks | "
+      f"Best block {review['best']['block']} | Latest update {review['optimizer_steps']:,}")
+print("Block | " + " | ".join(f"{g} WER/CER" for g in groups) + " | English within limits")
+for h in history:
+    metrics = h["validation"]["groups"]
+    scores = [f"{metrics[g]['wer']:.2%}/{metrics[g]['cer']:.2%}" for g in groups]
+    print(h["block"], *scores, h["retention"]["within_proposed_margins"], sep=" | ")
+
+issues = []
+latest = history[-1]
+if not latest["retention"]["within_proposed_margins"]:
+    issues.append("Latest English WER exceeds a proposed retention margin.")
+if len(history) >= 3 and all(not h["retention"]["within_proposed_margins"] for h in history[-3:]):
+    issues.append("English retention exceeded the limits for three consecutive blocks.")
+if any(m["empty_utterances"] == m["clips"] for m in latest["validation"]["groups"].values()):
+    issues.append("A Dev group produced only empty transcripts.")
+if review["stage_complete"] and not review["best_retention"]["within_proposed_margins"]:
+    issues.append("No selected checkpoint satisfies both English retention margins.")
+if review["stage_complete"] and review["identity"]["stage"] != "S1":
+    start = review["step_zero"]["groups"]
+    best = review["best_validation"]["groups"]
+    if sum(best[g]["wer"] for g in groups[:2]) >= sum(start[g]["wer"] for g in groups[:2]):
+        issues.append("Mean Persian WER did not improve over the previous stage parent.")
+if issues:
+    print("Review needed | " + " ".join(issues))
+    files = ["stage1-review.json", "stage1-pcm-read.json", "stage1-plan-review.json"]
+    print("Share these aggregate reports only:", ", ".join(name for name in files if (ROOT / name).is_file()))
+'''
 
 def main():
     path = ROOT / "notebooks/44_surt_cft_stage1_kaggle.ipynb"
@@ -140,15 +187,13 @@ def main():
     def add(kind, source):
         cells.append(cell(kind, source, len(cells)))
 
-    add("markdown", """# Notebook 44 — SURT CFT Stage 1: English replay and Persian learning
+    add("markdown", """# Notebook 44 — SURT bilingual continual fine-tuning
 
-    Train the 973-ID single-speaker recognizer initialized from the official English pre-mixture Zipformer and verified in Notebook 43. The official full SURT is retained through the verified bridge checkpoint for separate evaluation. The Stage 1 parent has zero training updates; this notebook starts actual CFT. The default 500-hour plan contains approximately 200 hours EN-clean, 100 hours EN-noisy natural, 100 hours EN-noisy synthetic and 100 hours FA-clean; no FA-noisy Train clips are scheduled in S1. Audio duration determines all shares. Each base recording and exact base PCM hash appears at most once in the stage. Training is performed over fixed 10-hour blocks. The first run defaults to one genuine block so that learning, English retention, GPU memory and throughput can be reviewed; subsequent calls can advance the same plan to its end.
+    Use a private Kaggle GPU session with Internet enabled. Attach the original outputs of Notebooks 37–43, including the verified Notebook 43 initialization and Notebook 42 tokenizer, plus `victorling/librispeech-clean`. Attach all Notebook 45 outputs for this stage. For S2 onward add the completed previous stage output from Notebook 44, including its selected checkpoint, progress and review. For a fresh session resuming the same stage, also attach its latest output and set RESUME_STAGE1=True.
 
-    **Fresh private Kaggle GPU session, Internet enabled.** Attach the completed Notebook 43 output saved as `CFT-Stage1-Ready` (contains the verified Stage 1 initialization weights, report and tokenizer artifact), the final private outputs of Notebooks 37–41, **Notebook 42 with `bilingual-surt-tokenizer.zip`**, and the original `victorling/librispeech-clean` dataset. Attach all parts if saved separately. No CV27 archive or corpus/model weight redownload is needed. On a later fresh session also attach the saved Notebook 44 output and set `RESUME_STAGE1=True`. For blocks 4 and 5, attach Notebook 45 and set `USE_PCM_CACHE=True` and `BLOCKS_THIS_RUN=2` after block 3. Sources and configuration are embedded. No project SHA or API secret is needed.
-
-    The four fixed Dev panels (256 clips) are used throughout; Test is untouched. Updated model, optimizer and scheduler state, RNG and plan cursor are checkpointed at block boundaries. Full SURT bridge scores are a separate transfer diagnostic until the mixture-training phase. Keep all output private.
+    The selected previous-stage checkpoint supplies the recognizer, optimizer, scheduler and RNG. The fixed 256-clip Dev panels guide selection. Test stays reserved. Keep all outputs private.
     """)
-    add("markdown", "## 1. Settings\n\nKeep STAGE_HOURS and BLOCK_HOURS unchanged after freezing the plan. Retain RUN_ID during same-session continuation. Increase BLOCKS_THIS_RUN to continue training in the same session. For a fresh resumed session use a new RUN_ID and set RESUME_STAGE1 to True. If multiple mounted predecessors have ambiguous progress, provide the exact progress report path.")
+    add("markdown", "## 1. Settings\n\nMatch STAGE, MIX_PCT and both hour budgets to Notebook 45. The default S2 mix is 35% English clean, 35% English noisy, 25% Persian clean and 5% Persian noisy. Use a fresh RUN_ID for a new stage. For a same-session continuation, change only BLOCKS_THIS_RUN in a separate cell.")
     add("code", SETTINGS)
     add("markdown", "## 2. Prepare the isolated pinned audio environment\n\nThe embedded source and dependency versions reproduce the Notebook 41 audio and augmentation pipeline. The CPU audio environment is independent of the pinned GPU model environment.")
     setup = SETUP.replace('ROOT = Path("/kaggle/working/cft-data") / (GROUP + "-" + GIGASPEECH_SUBSET if GROUP == "gigaspeech" else GROUP)',
@@ -157,29 +202,32 @@ def main():
     setup = setup.replace('(ROOT / "cft-plan.json").exists() or (ROOT / "shards").exists() or any(ROOT.glob("catalog-*"))',
                           '(ROOT / "plan").exists() or (ROOT / "stage1-progress.json").exists() or (ROOT / "parents").exists()')
     add("code", embedded_source(SOURCES) + setup)
-    add("markdown", "## 3. Verify inputs and freeze or restore the stage plan\n\nVerify the exact Notebook 43 initialization report and both parent checkpoint digests, the Notebook 41 Dev/Train split and the Notebook 42 bilingual tokenizer. If tokenizer discovery fails, add the final Notebook 42 output and rerun section 3 with the same RUN_ID. Scan the frozen Train metadata once and select duration-balanced source/speaker rounds, with globally unique base recording and exact waveform hashes. EN-noisy is divided equally between natural GigaSpeech and deterministic noisy LibriSpeech replay. Write private block manifests and a small plan report. Fresh continuation verifies and restores the original plan and the latest/best checkpoints; only the required audio is rendered later. The complete Test split remains reserved.")
+    add("markdown", "## 3. Verify inputs and restore the stage plan\n\nCheck the fixed Dev inputs, bilingual tokenizer and original baseline. Match the CPU plan by stage, duration mix, budget and hashes. For a new stage, verify the completed previous stage and copy its selected training state. For a resume, restore the latest state of the current stage.")
     add("code", PREPARE)
     add("markdown", "## 4. Set up pinned Icefall GPU training runtime\n\nInstall the pinned PyTorch, k2, kaldifeat and related libraries and verify the exact Icefall checkout. Check GPU 0 individually and try GPU 1 only if the first card reports an infoROM fault. Pin the selected GPU by UUID and verify a synchronized CUDA forward and backward pass in the training environment. Continue after CUDA preflight passed and Exit 0. If no usable GPU is available, start a fresh GPU session.")
-    native_setup = GPU_SETUP.split('# Obtain only the official checkpoint', 1)[0] + '\nprint("Pinned GPU runtime and Icefall checkout ready for Stage 1", flush=True)'
+    native_setup = GPU_SETUP.split('# Obtain only the official checkpoint', 1)[0] + '\nprint("Pinned GPU runtime and Icefall checkout ready for CFT", flush=True)'
     native_setup = native_setup.replace('run_logged(["nvidia-smi"], "gpu-device", GPU_ENV)', GPU_CHECK)
     add("code", native_setup)
-    add("markdown", "## 5. Train or resume Stage 1\n\nReproduce the corrected zero-update Baseline before training or the latest durable validation evidence before resume. With USE_PCM_CACHE=True the next requested blocks are copied from Notebook 45 into temporary storage and checked before training. Otherwise the original renderer prepares each block. Training uses the frozen bilingual tokenizer, native pruned RNN-T/simple loss with a warmup, conservative ScaledAdam rates for encoder and heads, Eden and light training-only SpecAugment. Use duration- and padding-bounded batches. Log real parameter updates, finite losses and gradients, actual audio exposure, validation WER/CER, checkpoint selection and English retention against S0. The temporary PCM cache holds the requested blocks in mounted mode and one block in the original mode. Completed blocks are saved atomically with model, optimizer, scheduler and RNG states. Previous best/latest weights and immutable block receipts are retained; obsolete rolling local copies are retired after a durable commit. The first 10-hour block counts toward the 500-hour Stage 1, and is not a separate pilot dataset. To continue in this session, change BLOCKS_THIS_RUN in section 1 and rerun this section. No training restarts from step zero on a valid resume.")
+    add("markdown", "## 5. Train or resume the current stage\n\nThe runner reproduces the parent or latest Dev results. With USE_PCM_CACHE=True it checks coverage across all mounted outputs before training. Each block is staged, verified and released after its checkpoint is committed. A single invocation can train all remaining blocks. To continue in the same session, change BLOCKS_THIS_RUN in a separate cell and rerun section 5.")
     add("code", RUNNER)
     add("markdown", "## 6. Evaluate latest and selected checkpoints and save reports\n\nRun the full SURT bridge evaluation for the latest and selected recognizer weights, keep the full official A0 result as the reference and measure the four fixed Dev panels. Save the aggregate stage report and model-only transfer export. In cached mode stage1-pcm-read.json reports transfer time, local verification and training time separately. The full bridge is a transfer diagnostic; full-model mixture training is a later phase. Test remains unused. If the run was stopped at a durable block, this section can still report all committed work.")
     add("code", '''execute_stage1("report")
 from IPython.display import FileLink, display
 names = ["stage1-plan-review.json", "stage1-progress.json", "stage1-review.json", "stage1-selected-single.pt"]
-if USE_PCM_CACHE:
+if USE_PCM_CACHE and (ROOT / "stage1-pcm-read.json").is_file():
     names.append("stage1-pcm-read.json")
 for name in names:
     path = ROOT / name
     print(f"{name} | {path.stat().st_size:,} bytes", flush=True)
-    display(FileLink(str(path)))''')
-    add("markdown", "## 7. Save or continue\n\nSave Version with Files privately after section 6. Keep the plan directory, checkpoint directory containing latest and best, stage1-progress.json, stage1-review.json and tokenizer. The temporary training PCM cache is rebuilt from the mounted source files; it is not required in the next session. To resume in a fresh session attach that output in addition to the original inputs (Notebooks 37–43 including the Notebook 42 tokenizer, plus LibriSpeech), set RESUME_STAGE1=True, retain the exact plan settings, and run in order. Disable USE_PCM_CACHE for a later block without a prepared cache. When all planned blocks have completed, review the actual duration ratios, WER/CER, English retention and bridge behavior before Stage 2. Estimated runtime for the first 10 hours of audio is about 15–45 minutes after environment and plan setup; full 500-hour training may take about 10–20 or more GPU hours depending on cache/mount throughput. Actual speed and memory are logged for each block; use these measurements to plan later sessions.")
+    display(FileLink(str(path)))
+
+''' + REVIEW)
+    add("markdown", "## 7. Save or continue\n\nSave Version with Files privately after section 6. Keep the plan, selected and latest checkpoints, progress, review and tokenizer. Review the completed stage before switching to the next mix. For a new stage use RESUME_STAGE1=False and a new RUN_ID. For a fresh session resuming the same stage use RESUME_STAGE1=True and attach its saved output.")
     notebook.update(cells=cells, nbformat=4, nbformat_minor=5,
                     metadata={"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
                               "language_info": {"name": "python"}, "kaggle": {"accelerator": "gpu", "isInternetEnabled": True}})
     path.write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    (ROOT / "outputs/44_cft_stage_review_cell.txt").write_text(REVIEW, encoding="utf-8")
     print(path.relative_to(ROOT))
 
 

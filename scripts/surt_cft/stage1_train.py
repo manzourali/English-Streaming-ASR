@@ -1,9 +1,10 @@
-"""Resumable single-speaker Stage 1 CFT using the pinned Icefall RNN-T loss."""
+"""Resumable single-speaker CFT using the pinned Icefall RNN-T loss."""
 
 import argparse
 from collections import Counter
 import gc
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -23,7 +24,8 @@ from baseline import Frontend, environment, load_tokenizers, prediction, subgrou
 from baseline_data import canonical_hash, hash_file, read, read_rows, require, write
 from cft_baseline import Recipe, STREAM, bit_equal, import_file, recognizer_state, strict_load
 from cft_metrics import score
-from stage1_data import SAMPLE_RATE, category, safe_relative
+from stage1_data import SAMPLE_RATE, category, safe_relative, stage_policy, verify_plan, LEGACY_S1_PLANNER
+from stage1_pcm import mounted_entries, stage_block
 
 GIB = 1024**3
 
@@ -146,12 +148,14 @@ def render_block(args, number):
     subprocess.run([str(args.audio_python), "-u", str(args.source / "stage1_data.py"), "--action", "render",
                     "--root", str(args.root), "--inputs", str(args.inputs), "--source", str(args.source), "--cache", str(args.cache),
                     "--block", str(number)], env=env, check=True)
-    return args.cache / f"block-{number:04d}"
 
 
 def train_block(args, model, opts, tokenizer, frontend, plan, block, policy, previous_step):
     render_start = time.monotonic()
-    cache = render_block(args, block["number"])
+    # Mounted blocks have already been decoded and verified by stage_block.
+    if not args.use_pcm_cache:
+        render_block(args, block["number"])
+    cache = args.cache / f"block-{block['number']:04d}"
     rendered = read(cache / "cache.json")
     require(rendered["plan_id"] == plan["plan_id"] and rendered["block_sha256"] == block["sha256"]
             and rendered["samples"] == block["samples"] and hash_file(cache / "pcm.bin") == rendered["pcm_sha256"], "PCM cache receipt differs")
@@ -289,11 +293,26 @@ def rank(entry):
             (forgetting["EN-clean"]+forgetting["EN-noisy"])/2, entry["step"])
 
 
-def checkpoint_identity(policy, plan, source):
-    return {"stage": "S1", "parent_sha256": policy["parent"]["sha256"], "plan_id": plan["plan_id"],
+def checkpoint_identity(policy, plan, source, root):
+    identity = {"stage": plan["stage"], "parent_sha256": policy["parent"]["sha256"], "plan_id": plan["plan_id"],
             "policy_sha256": hash_file(source / "stage1.json"), "data_freeze_id": policy["data_freeze_id"],
             "tokenizer_sha256": policy["parent"]["tokenizer_sha256"], "runner_sha256": hash_file(source / "stage1_train.py"),
             "source_sha256": {name: hash_file(source / name) for name in ("stage1_data.py", "baseline.py", "cft_baseline.py", "cft_metrics.py")}}
+
+    if plan["stage"] != "S1":
+        previous = root / "parents/previous-review.json"
+        identity["parent_sha256"] = read(previous)["best"]["sha256"]
+        identity["parent_review_sha256"] = hash_file(previous)
+    elif plan["planner_sha256"] == LEGACY_S1_PLANNER:
+        identity["source_sha256"]["stage1_data.py"] = LEGACY_S1_PLANNER
+        identity["runner_sha256"] = "77a7b7b5fb12481cf557b4389f2f134e67e0421ca5a769cd2e9e6f59ee2edfd3"
+        identity["continuation_runner_sha256"] = hash_file(source / "stage1_train.py")
+    return identity
+
+
+def matching_identity(saved, identity):
+    # A legacy S1 checkpoint predates the continuation runner.
+    return saved == identity or saved == {k: v for k, v in identity.items() if k != "continuation_runner_sha256"}
 
 
 def save_checkpoint(root, model, opts, recipe, policy, identity, entry):
@@ -329,7 +348,7 @@ def load_checkpoint(root, receipt, identity):
     path = root / safe_relative(receipt["file"])
     require(hash_file(path) == receipt["sha256"], "Durable checkpoint SHA differs")
     state = torch.load(path, map_location="cpu", weights_only=True)
-    require(state["identity"] == identity and state["step"] == receipt["step"] and state["block"] == receipt["block"], "Durable checkpoint cursor differs")
+    require(matching_identity(state["identity"], identity) and state["step"] == receipt["step"] and state["block"] == receipt["block"], "Durable checkpoint cursor differs")
     return state
 
 
@@ -388,8 +407,9 @@ def train(args, recipe, policy, base, plan, identity, tokenizer, rows, features)
     progress_path = root / "stage1-progress.json"
     if progress_path.is_file():
         progress = read(progress_path)
-        require(progress["identity"] == identity and progress["plan_id"] == plan["plan_id"]
+        require(matching_identity(progress["identity"], identity) and progress["plan_id"] == plan["plan_id"]
                 and progress["completed_blocks"] == len(progress["history"]), "Saved training progress differs")
+        progress["identity"] = identity
         restored_rng = restore(root, model, opts, identity, progress, policy)
         measured = evaluate(model, recipe, "single", tokenizer, rows, features, root / f"PRIVATE-resume-{uuid.uuid4().hex[:8]}.json",
                             loss_policy=policy, step=progress["optimizer_steps"])
@@ -397,20 +417,41 @@ def train(args, recipe, policy, base, plan, identity, tokenizer, rows, features)
         restore_rng(restored_rng)
         progress.setdefault("resume_checks", []).append({"step": progress["optimizer_steps"], "validation_exact_counts": True})
     else:
-        measured = evaluate(model, recipe, "single", tokenizer, rows, features, root / "PRIVATE-stage1-step-0.json", loss_policy=policy)
-        compare_metrics(measured["groups"], init["single"]["S0+"]["groups"])
+        start_step = 0
+        reference = init["single"]["S0+"]["groups"]
+        if plan["stage"] != "S1":
+            prior = read(root / "parents/previous-review.json")
+            parent = {**prior["best"], "file": "parents/previous-selected.pt"}
+            restored_rng = restore(root, model, opts, prior["identity"], {"latest": parent}, policy)
+            start_step = parent["step"]
+            reference = prior["best_validation"]["groups"]
+        measured = evaluate(model, recipe, "single", tokenizer, rows, features,
+                            root / f"PRIVATE-stage-start-{uuid.uuid4().hex[:8]}.json",
+                            loss_policy=policy, step=start_step)
+        compare_metrics(measured["groups"], reference)
+        if start_step:
+            restore_rng(restored_rng)
+        print(f"{plan['stage']} | parent Dev reproduced | initial update {start_step:,}", flush=True)
         progress = {"identity": identity, "init_review_sha256": policy["init_review_sha256"], "plan_id": plan["plan_id"],
-                    "planned_blocks": len(plan["blocks"]), "completed_blocks": 0, "optimizer_steps": 0, "consumed_samples": 0,
+                    "planned_blocks": len(plan["blocks"]), "completed_blocks": 0, "optimizer_steps": start_step, "initial_optimizer_step": start_step, "consumed_samples": 0,
                     "step_zero": measured, "history": [], "best": None, "latest": None, "stage_complete": False, "test_scored": False}
     session_start = time.monotonic()
     completed = progress["completed_blocks"]
-    for block in plan["blocks"][completed:completed+args.blocks_this_run]:
+    selected = plan["blocks"][completed:completed+args.blocks_this_run]
+    require(selected, "Stage complete. Run section 6 to review the saved checkpoints.")
+    if args.use_pcm_cache:
+        numbers = [block["number"] for block in selected]
+        entries = mounted_entries(args, plan, numbers)
+        print(f"Mounted cache verified for blocks {numbers[0]}–{numbers[-1]} | staging one block at a time", flush=True)
+    for block in selected:
         elapsed = time.monotonic()-session_start
         previous = progress["history"][-1] if progress["history"] else None
         next_estimate = (previous["render_seconds"]+previous["train_seconds"]+previous["validation"]["seconds"]+60) if previous else 0
         if elapsed+next_estimate >= args.session_hours*3600:
             print("Session budget reached at a durable block boundary", flush=True)
             break
+        if args.use_pcm_cache:
+            stage_block(args, policy, plan, block["number"], entries)
         entry = train_block(args, model, opts, tokenizer, frontend, plan, block, policy, progress["optimizer_steps"])
         entry["validation"] = evaluate(model, recipe, "single", tokenizer, rows, features,
                                        root / f"PRIVATE-dev-block-{block['number']:04d}-{uuid.uuid4().hex[:8]}.json",
@@ -418,7 +459,7 @@ def train(args, recipe, policy, base, plan, identity, tokenizer, rows, features)
         entry["retention"] = retention(entry["validation"]["groups"], baseline, policy)
         commit_progress(root, args.cache, model, opts, recipe, policy, identity, progress, entry)
         actual_hours = progress["consumed_samples"]/SAMPLE_RATE/3600
-        print(f"Stage S1: {actual_hours:.2f}/{plan['stage_hours']:.2f} audio hours | proposed English retention margin: {entry['retention']['within_proposed_margins']}", flush=True)
+        print(f"Stage {plan['stage']}: {actual_hours:.2f}/{plan['stage_hours']:.2f} audio hours | proposed English retention margin: {entry['retention']['within_proposed_margins']}", flush=True)
     require(progress["completed_blocks"] > 0, "No committed training block; increase session budget or inspect training log")
 
 
@@ -462,10 +503,27 @@ def report_stage(args, recipe, policy, plan, identity, tokenizer, rows, features
         counts.update(item["samples_by_category"])
     hours = {g: n/SAMPLE_RATE/3600 for g, n in counts.items()}
     total = sum(hours.values())
+    replay = None
+    if plan["stage"] != "S1":
+        overlap = read(root / "parents/replay.json")
+        require(overlap["plan_id"] == plan["plan_id"] and overlap["parent_sha256"] == identity["parent_sha256"],
+                "Replay audit belongs to another stage")
+        replayed = Counter()
+        for item in progress["history"]:
+            replayed.update(overlap["samples_by_block"][str(item["block"])])
+        replay = {"reference": "recordings used through the preceding stage's selected block",
+                  "hours_by_category": {g: replayed[g] / SAMPLE_RATE / 3600 for g in hours},
+                  "replayed_hours": sum(replayed.values()) / SAMPLE_RATE / 3600,
+                  "new_hours": (progress["consumed_samples"] - sum(replayed.values())) / SAMPLE_RATE / 3600}
     group_hours = {"EN-clean": hours.get("EN-clean", 0), "EN-noisy": hours.get("EN-noisy-natural", 0)+hours.get("EN-noisy-synthetic", 0),
-                   "FA-clean": hours.get("FA-clean", 0), "FA-noisy": 0.0}
+                   "FA-clean": hours.get("FA-clean", 0), "FA-noisy": hours.get("FA-noisy", 0.0)}
     winner = progress["history"][progress["best_block"]-1]
     write(root / "stage1-review.json", {"identity": identity, "stage_complete": progress["stage_complete"], "test_scored": False,
+          "initial_optimizer_step": progress.get("initial_optimizer_step", 0),
+          "stage_optimizer_steps": progress["optimizer_steps"] - progress.get("initial_optimizer_step", 0),
+          "target_duration_shares": policy["duration_shares"],
+          "previous_stage_replay": replay,
+          "stage_start_retention": retention(progress["step_zero"]["groups"], init["single"]["S0"]["groups"], policy),
           "completed_blocks": progress["completed_blocks"], "planned_blocks": progress["planned_blocks"], "optimizer_steps": progress["optimizer_steps"],
           "planned_hours": plan["stage_hours"], "actual_audio_hours": total, "hours_by_category": hours,
           "hours_by_group": group_hours, "actual_duration_shares": {g: v/total for g, v in group_hours.items()}, "unique_base_hours_consumed": total,
@@ -476,7 +534,7 @@ def report_stage(args, recipe, policy, plan, identity, tokenizer, rows, features
           "resume_checks": progress.get("resume_checks", []), "history": progress["history"],
           "selected_export": {"file": export.name, "sha256": hash_file(export), "strict_reload": True},
           "quality_acceptance": "OPEN", "progress_sha256": hash_file(root / "stage1-progress.json")})
-    print(f"Report: {root / 'stage1-review.json'} | S1 complete: {progress['stage_complete']}", flush=True)
+    print(f"Report: {root / 'stage1-review.json'} | {plan['stage']} complete: {progress['stage_complete']}", flush=True)
 
 
 def main():
@@ -487,17 +545,22 @@ def main():
     parser.add_argument("--audio-ld-library-path", default="")
     parser.add_argument("--blocks-this-run", type=int, default=1)
     parser.add_argument("--session-hours", type=float, default=18)
+    parser.add_argument("--stage", default="S1")
+    parser.add_argument("--mix", type=json.loads, default=None)
+    parser.add_argument("--stage-hours", type=float, default=500)
+    parser.add_argument("--block-hours", type=float, default=10)
+    parser.add_argument("--use-pcm-cache", action="store_true")
+    parser.add_argument("--override", default="")
     args = parser.parse_args()
     require(args.blocks_this_run > 0 and args.session_hours > 0, "Positive block and session limits required")
-    policy, base = read(args.source / "stage1.json"), read(args.source / "baseline.json")
+    policy, base = stage_policy(args.source, args.stage, args.mix), read(args.source / "baseline.json")
     require(hash_file(args.source / "baseline.json") == policy["baseline_config_sha256"], "Original baseline config differs")
-    plan = read(args.root / "plan/stage1-plan.json")
-    require(canonical_hash({k: v for k, v in plan.items() if k != "plan_id"}) == plan["plan_id"] and plan["policy_sha256"] == hash_file(args.source / "stage1.json"), "Invalid Stage 1 plan")
+    plan = verify_plan(args.root / "plan", policy, args)
     require(hash_file(args.root / "PRIVATE-dev.jsonl") == base["manifest_sha256"]["PRIVATE-dev.jsonl"], "Fixed Dev changed")
     environment(args.root, args.source, base)
     _, tokenizer = load_tokenizers(args.root, base, args.source)
     recipe = Recipe(args.icefall, base)
-    identity = checkpoint_identity(policy, plan, args.source)
+    identity = checkpoint_identity(policy, plan, args.source, args.root)
     rows = read_rows(args.root / "PRIVATE-dev.jsonl")
     features = Frontend().features(args.dev_cache, rows)
     if args.action == "train":
