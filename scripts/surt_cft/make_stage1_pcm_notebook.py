@@ -18,6 +18,8 @@ if not re.fullmatch(r"[a-z0-9][a-z0-9-]{5,63}", RUN_ID):
     raise ValueError("Choose a unique, path-safe RUN_ID")
 INPUT_ROOT = Path("/kaggle/input")
 ''' + STAGE_SETTINGS + '''BLOCKS = list(range(1, 19))  # Other sessions use range(19, 35) and range(35, 51).
+if not re.fullmatch(r"S[1-7]", STAGE):
+    raise ValueError("Choose a stage from S1 through S7.")
 COMPRESS = True  # Stream lossless FLAC to disk and verify the decoded PCM.
 TRAIN_MANIFEST_OVERRIDE = ""
 LIBRI_OVERRIDE = ""  # Optional original LibriSpeech mount.
@@ -57,6 +59,10 @@ for b in review["blocks"]:
     print(f"Block {b['block']} | {b['clips']:,} clips | {b['hours']:.3f} h | "
           f"{b['stored_bytes']/2**30:.2f} GiB | CPU render {b['cpu_render_seconds']:.1f} s")
 print(f"{STAGE} | plan {review['plan_id']} | verified blocks {BLOCKS}")
+if "fa_noisy_supplement" in plan:
+    supplement = plan["fa_noisy_supplement"]
+    print(f"Full stage FA-noisy | Neyshekar + MUSAN: {supplement['neyshekar_hours']:.3f} h | "
+          f"CV27 + MUSAN: {supplement['hours']:.3f} h | repeated bases: {plan['repeat_presentations']}")
 print(f"Stored {review['stored_bytes']/2**30:.2f} GiB | PCM {review['total_bytes']/2**30:.2f} GiB")
 display(FileLink(str(report_path)))
 '''
@@ -75,12 +81,14 @@ def main():
     Use private Kaggle CPU sessions with Internet enabled for the pinned environment. Attach the final outputs of Notebooks 37 (Neyshekar and MUSAN), 39 (GigaSpeech), 40 (CV27), 41 (frozen Train and noise manifests) and `victorling/librispeech-clean`. Each session builds the same deterministic plan and renders only the requested blocks. No earlier cache or training output is required.
 
     For a 500-hour stage, run the three sessions concurrently with identical stage settings and ranges 1–18, 19–34 and 35–50. The default S2 mix is 35% English clean, 35% English noisy, 25% Persian clean and 5% Persian noisy. English noisy is split equally between natural and synthetic recordings.
+
+    For S4, keep 500 hours and the default 25/25/30/20 mix. The planner fills the Persian noisy shortfall with distinct CV27 Train clips mixed with MUSAN Train noise. Each recording is used only once per stage. Section 4 prints the source durations for the entire stage.
     """)
     add("markdown", "## 1. Settings\n\nKeep the same STAGE, MIX_PCT, STAGE_HOURS and BLOCK_HOURS across sessions. Change BLOCKS only. Keep COMPRESS=True for lossless FLAC, especially for 18 blocks. The actual storage ratio depends on the audio. The builder protects the 2 GiB reserve and verifies the decoded PCM digest.")
     add("code", SETTINGS)
     add("markdown", "## 2. Set up the CPU audio environment\n\nCheck the embedded source hashes and install the pinned audio dependencies. Logs are written to the private output directory.")
     setup = SETUP.replace('ROOT = Path("/kaggle/working/cft-data") / (GROUP + "-" + GIGASPEECH_SUBSET if GROUP == "gigaspeech" else GROUP)',
-                          'ROOT = Path("/kaggle/working/cft-data/stage1-pcm") / RUN_ID')
+                          'ROOT = Path("/kaggle/working/cft-data") / f"stage{STAGE[1:]}-pcm" / RUN_ID')
     setup = setup.replace('(ROOT / "cft-plan.json").exists() or (ROOT / "shards").exists() or any(ROOT.glob("catalog-*"))',
                           '(ROOT / "pcm").exists() or (ROOT / "pcm-cache-review.json").exists() or (ROOT / "plan").exists()')
     add("code", embedded_source(SOURCES) + setup)

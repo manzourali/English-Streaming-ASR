@@ -146,6 +146,9 @@ def mounted_entries(args, plan, numbers):
         if plan["stage"] == "S1" and plan["planner_sha256"] == data.LEGACY_S1_PLANNER:
             accepted.append({**expected_sources, "stage1_data.py": data.LEGACY_S1_PLANNER,
                              "stage1_pcm.py": "b0dd4024c4fd5468d741b24cc4dd05e29d484c0b2c072cbf779b9b65123501f8"})
+        if plan["stage"] in ("S1", "S2", "S3") and plan["planner_sha256"] == data.PRE_SUPPLEMENT_PLANNER:
+            accepted.append({**expected_sources, "stage1_data.py": data.PRE_SUPPLEMENT_PLANNER,
+                             "stage1_pcm.py": "e0e26f0730462267b46f6ffef079ea07e24e907374df679aa17dcc97ae95d519"})
         require(report["cache_id"] == canonical_hash({k: v for k, v in report.items() if k != "cache_id"})
                 and report["stage"] == plan["stage"] and report["source_sha256"] in accepted
                 and report["format"] == "mono PCM16 little-endian 16000 Hz" and not report["test_read"],

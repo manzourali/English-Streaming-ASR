@@ -16,7 +16,7 @@ import soundfile as sf
 
 from baseline_data import canonical_hash, checked_copy, discover, hash_file, locate_shards, pinned_path, read, read_rows, require, write
 from cft_assembly_audio import AssemblyAudioReader
-from cft_audio import SAMPLE_RATE, digest, render_noise
+from cft_audio import SAMPLE_RATE, digest, noise_recipe, render_noise
 from cft_mounted_audio import locate_dataset
 
 GIB = 1024**3
@@ -26,6 +26,7 @@ STAGE_MIXES = {
     "S5": (20, 20, 35, 25), "S6": (15, 15, 40, 30), "S7": (10, 10, 40, 40),
 }
 LEGACY_S1_PLANNER = "6abdd5d69a3124fe55bdfdeb2be710cf5aeb19637ed1b49359ac8f2d0f637f1e"
+PRE_SUPPLEMENT_PLANNER = "38677d3754a606a7d5edf39a99672778a9134563a39ceacc6816aa042f8d98a2"
 
 
 def stage_policy(source, stage, mix):
@@ -112,9 +113,17 @@ def matches_plan(plan, policy, args):
     planner = hash_file(args.source / "stage1_data.py")
     legacy = (plan.get("stage") == "S1" and plan.get("planner_sha256") == LEGACY_S1_PLANNER
               and policy["duration_shares"] == read(args.source / "stage1.json")["duration_shares"])
+    previous = (plan.get("stage") in ("S1", "S2", "S3")
+                and plan.get("planner_sha256") == PRE_SUPPLEMENT_PLANNER)
+    if "fa_noisy_supplement" in plan:
+        supplement = plan["fa_noisy_supplement"]
+        require(plan["stage"] == "S4"
+                and supplement["dataset_policy_sha256"] == hash_file(args.source / "dataset_preparation.json")
+                and supplement["noise_manifest_sha256"] == read(args.source / "baseline.json")["manifest_sha256"]["PRIVATE-noise.jsonl"],
+                "S4 supplemental noise policy differs")
     return (plan.get("stage") == policy["stage"] and plan.get("seed") == policy["seed"]
             and plan.get("policy_sha256") == hash_file(args.source / "stage1.json")
-            and (plan.get("planner_sha256") == planner or legacy)
+            and (plan.get("planner_sha256") == planner or legacy or previous)
             and plan.get("duration_shares", policy["duration_shares"] if legacy else {}) == policy["duration_shares"]
             and plan.get("train_manifest_sha256") == policy["train_manifest_sha256"]
             and plan.get("stage_hours") == args.stage_hours and plan.get("block_hours") == args.block_hours
@@ -132,6 +141,24 @@ def verify_plan(folder, policy, args):
     return plan
 
 
+def persian_noise_supplement(args, policy, pools, available, targets):
+    """Reserve distinct frozen CV27 Train clips for the S4 noisy shortfall."""
+    missing = targets.get("FA-noisy", 0) - available["FA-noisy"]
+    if policy["stage"] != "S4" or missing <= 0:
+        return None
+    require(available["FA-clean"] >= targets.get("FA-clean", 0) + missing,
+            "Insufficient distinct Persian Train audio for the clean and noisy targets")
+    base = read(args.source / "baseline.json")
+    paths = discover_named(args.inputs, ("PRIVATE-noise.jsonl",))["PRIVATE-noise.jsonl"]
+    path = pinned_path(paths, base["manifest_sha256"]["PRIVATE-noise.jsonl"], "Notebook 41 MUSAN manifest")
+    noise = sorted((r for r in read_rows(path) if r["split"] == "train"), key=lambda r: r["id"])
+    require(noise, "Missing MUSAN Train noise")
+    snrs = read(args.source / "dataset_preparation.json")["snr_db"]
+    print(f"S4 | CV27 + MUSAN Train supplement: {missing / SAMPLE_RATE / 3600:.3f} h", flush=True)
+    candidates = balanced_candidates(pools["FA-clean"], policy["seed"], "FA-noisy-cv27")
+    return candidates, noise, snrs
+
+
 def build_plan(root, train, policy, args):
     require(0.01 <= args.block_hours <= args.stage_hours <= 500 and args.block_hours <= 10,
             "Choose a positive stage budget up to 500 hours and blocks up to 10 hours")
@@ -144,7 +171,10 @@ def build_plan(root, train, policy, args):
     block_samples = round(args.block_hours * 3600 * SAMPLE_RATE)
     groups = list(policy["duration_shares"])
     targets = {group: round(total_samples * policy["duration_shares"][group]) for group in groups}
-    require(all(available[g] >= targets[g] for g in groups), "Insufficient eligible data for the requested stage budget")
+    supplement = persian_noise_supplement(args, policy, pools, available, targets)
+    require(all(available[g] >= targets[g] or (g == "FA-noisy" and supplement is not None) for g in groups),
+            "Insufficient eligible data for the requested stage budget")
+    supplemented = 0
     seen_bases, seen_pcm, needed, noise_ids = set(), set(), set(), set()
     consumed, speakers, corpora = Counter(), defaultdict(Counter), Counter()
     blocks = []
@@ -154,16 +184,32 @@ def build_plan(root, train, policy, args):
             boundary = min(total_samples, number*block_samples)
             for group in groups:
                 target = round(boundary * policy["duration_shares"][group])
+                # Distribute the supplement across blocks, preserving the original noisy pool.
+                primary_target = target
+                use_supplement = group == "FA-noisy" and supplement is not None
+                if use_supplement:
+                    primary_target = round(target * available[group] / targets[group])
                 while consumed[group] < target:
-                    candidate = next(generators[group], None)
+                    extra = use_supplement and consumed[group] - supplemented >= primary_target
+                    candidate = next(supplement[0] if extra else generators[group], None)
+                    if candidate is None and use_supplement and not extra:
+                        extra = True
+                        candidate = next(supplement[0], None)
                     require(candidate is not None, f"Unique source pool exhausted in {group}; lower the stage budget")
                     _, offset, base_id, wave_sha, n = candidate
                     if base_id in seen_bases or wave_sha in seen_pcm:
                         continue
                     stream.seek(offset)
                     row = json.loads(stream.readline())
-                    require(category(row) == group and row["base_id"] == base_id and row["waveform_sha256"] == wave_sha
+                    require(category(row) == ("FA-clean" if extra else group)
+                            and row["base_id"] == base_id and row["waveform_sha256"] == wave_sha
                             and row["num_samples"] == n, "Selected frozen Train record changed")
+                    if extra:
+                        require(row["corpus"] == "cv27" and row["condition"] == "clean" and row["split"] == "train",
+                                "Only frozen CV27 Train clips can supplement Persian noise")
+                        recipe = noise_recipe(row, supplement[1], policy["seed"], supplement[2])
+                        row.update(id=row["id"] + "#musan", group="FA-noisy", condition="synthetic", noise_recipe=recipe)
+                        supplemented += n
                     seen_bases.add(base_id)
                     seen_pcm.add(wave_sha)
                     consumed[group] += n
@@ -194,6 +240,14 @@ def build_plan(root, train, policy, args):
             "total_samples": numerator, "blocks": blocks, "needed_speech_shards": sorted(needed), "noise_ids": sorted(noise_ids),
             "selection": "seeded per-source/speaker round robin; exact base and waveform dedup across all categories; cumulative audio-duration targets",
             "test_read": False}
+    if supplement is not None:
+        plan["fa_noisy_supplement"] = {
+            "source": "CV27 Train + MUSAN Train", "samples": supplemented,
+            "hours": supplemented / SAMPLE_RATE / 3600,
+            "neyshekar_hours": (consumed["FA-noisy"] - supplemented) / SAMPLE_RATE / 3600,
+            "noise_manifest_sha256": read(args.source / "baseline.json")["manifest_sha256"]["PRIVATE-noise.jsonl"],
+            "dataset_policy_sha256": hash_file(args.source / "dataset_preparation.json"),
+        }
     plan["plan_id"] = canonical_hash(plan)
     write(temp / "stage1-plan.json", plan)
     temp.rename(root / "plan")
