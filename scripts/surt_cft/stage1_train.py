@@ -137,7 +137,7 @@ def rnnt_loss(model, x, lengths, labels, step, policy):
     return total, dict(zip(("simple", "pruned", "weighted"), values, strict=True))
 
 
-def render_block(args, number):
+def audio_command(args, action):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(args.source)
     # The audio environment has its own NumPy/SciPy/libsndfile ABI.
@@ -145,16 +145,28 @@ def render_block(args, number):
         env["LD_LIBRARY_PATH"] = args.audio_ld_library_path
     else:
         env.pop("LD_LIBRARY_PATH", None)
-    subprocess.run([str(args.audio_python), "-u", str(args.source / "stage1_data.py"), "--action", "render",
-                    "--root", str(args.root), "--inputs", str(args.inputs), "--source", str(args.source), "--cache", str(args.cache),
-                    "--block", str(number)], env=env, check=True)
+    command = [str(args.audio_python), "-u", str(args.source / "stage1_data.py"), "--action", action,
+               "--root", str(args.root), "--inputs", str(args.inputs), "--source", str(args.source),
+               "--cache", str(args.cache), "--stage", args.stage, "--mix", json.dumps(args.mix),
+               "--stage-hours", str(args.stage_hours), "--block-hours", str(args.block_hours)]
+    return command, env
 
 
-def train_block(args, model, opts, tokenizer, frontend, plan, block, policy, previous_step):
+def prepare_missing_audio(args, numbers):
+    print(f"Missing PCM cache for blocks {numbers}. Rendering these blocks locally when reached.", flush=True)
+    # Cached setup skips the source locator. Reuse the frozen plan and parent in the CPU environment.
+    command, env = audio_command(args, "prepare")
+    command.extend(["--parent-override", args.parent_override, "--libri-override", args.libri_override,
+                    "--init-override", args.init_override])
+    subprocess.run(command, env=env, check=True)
+
+
+def train_block(args, model, opts, tokenizer, frontend, plan, block, policy, previous_step, *, mounted):
     render_start = time.monotonic()
-    # Mounted blocks have already been decoded and verified by stage_block.
-    if not args.use_pcm_cache:
-        render_block(args, block["number"])
+    if not mounted:
+        print(f"Block {block['number']}: preparing PCM from frozen Train sources", flush=True)
+        command, env = audio_command(args, "render")
+        subprocess.run([*command, "--block", str(block["number"])], env=env, check=True)
     cache = args.cache / f"block-{block['number']:04d}"
     rendered = read(cache / "cache.json")
     require(rendered["plan_id"] == plan["plan_id"] and rendered["block_sha256"] == block["sha256"]
@@ -234,6 +246,7 @@ def train_block(args, model, opts, tokenizer, frontend, plan, block, policy, pre
             "unknown_reference_tokens": sum(ids.count(2) for ids in labels), "reference_tokens": sum(len(ids) for ids in labels),
             "first_update": proof, "loss_per_clip": {key: totals[key]/totals["clips"] for key in ("simple", "pruned", "weighted")},
             "peak_gradient_norm": dict(peak_norm), "learning_rates": {k: opt.param_groups[0]["lr"] for k, (opt, _) in opts.items()},
+            "pcm_origin": "mounted" if mounted else "rendered",
             "render_seconds": render_seconds, "train_seconds": time.monotonic()-train_start,
             "peak_cuda_allocated_bytes": torch.cuda.max_memory_allocated(), "cache_path": str(cache)}
 
@@ -311,8 +324,11 @@ def checkpoint_identity(policy, plan, source, root):
 
 
 def matching_identity(saved, identity):
-    # A legacy S1 checkpoint predates the continuation runner.
-    return saved == identity or saved == {k: v for k, v in identity.items() if k != "continuation_runner_sha256"}
+    # The preceding runner used the same training recipe and checkpoint layout.
+    original = {k: v for k, v in identity.items() if k != "continuation_runner_sha256"}
+    if saved in (identity, original):
+        return True
+    return saved == {**original, "runner_sha256": "abe21d0dabaa75030f9a072921b88247511bd4aee43b3ed500de3a0c5694ff23"}
 
 
 def save_checkpoint(root, model, opts, recipe, policy, identity, entry):
@@ -439,10 +455,14 @@ def train(args, recipe, policy, base, plan, identity, tokenizer, rows, features)
     completed = progress["completed_blocks"]
     selected = plan["blocks"][completed:completed+args.blocks_this_run]
     require(selected, "Stage complete. Run section 6 to review the saved checkpoints.")
+    entries = {}
     if args.use_pcm_cache:
         numbers = [block["number"] for block in selected]
-        entries = mounted_entries(args, plan, numbers)
-        print(f"Mounted cache verified for blocks {numbers[0]}–{numbers[-1]} | staging one block at a time", flush=True)
+        entries = mounted_entries(args, plan, numbers, allow_missing=True)
+        missing = [n for n in numbers if n not in entries]
+        print(f"Mounted PCM coverage: {len(entries)}/{len(numbers)} requested blocks", flush=True)
+        if missing:
+            prepare_missing_audio(args, missing)
     for block in selected:
         elapsed = time.monotonic()-session_start
         previous = progress["history"][-1] if progress["history"] else None
@@ -450,9 +470,11 @@ def train(args, recipe, policy, base, plan, identity, tokenizer, rows, features)
         if elapsed+next_estimate >= args.session_hours*3600:
             print("Session budget reached at a durable block boundary", flush=True)
             break
-        if args.use_pcm_cache:
+        mounted = block["number"] in entries
+        if mounted:
             stage_block(args, policy, plan, block["number"], entries)
-        entry = train_block(args, model, opts, tokenizer, frontend, plan, block, policy, progress["optimizer_steps"])
+        entry = train_block(args, model, opts, tokenizer, frontend, plan, block, policy,
+                            progress["optimizer_steps"], mounted=mounted)
         entry["validation"] = evaluate(model, recipe, "single", tokenizer, rows, features,
                                        root / f"PRIVATE-dev-block-{block['number']:04d}-{uuid.uuid4().hex[:8]}.json",
                                        loss_policy=policy, step=entry["step"])
@@ -551,6 +573,9 @@ def main():
     parser.add_argument("--block-hours", type=float, default=10)
     parser.add_argument("--use-pcm-cache", action="store_true")
     parser.add_argument("--override", default="")
+    parser.add_argument("--parent-override", default="")
+    parser.add_argument("--libri-override", default="")
+    parser.add_argument("--init-override", default="")
     args = parser.parse_args()
     require(args.blocks_this_run > 0 and args.session_hours > 0, "Positive block and session limits required")
     policy, base = stage_policy(args.source, args.stage, args.mix), read(args.source / "baseline.json")

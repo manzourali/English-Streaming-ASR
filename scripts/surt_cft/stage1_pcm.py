@@ -133,22 +133,24 @@ def build(args, policy, base):
     print(f"Verified blocks {args.blocks} | {report['elapsed_seconds']:.1f} s | {args.root / 'pcm-cache-review.json'}", flush=True)
 
 
-def mounted_entries(args, plan, numbers):
+def mounted_entries(args, plan, numbers, *, allow_missing=False):
     candidates = ([Path(args.override)] if args.override else
                   data.discover_named(args.inputs, ("pcm-cache-review.json",))["pcm-cache-review.json"])
     entries = {}
     expected_sources = source_hashes(args.source)
+    # Existing Notebook 45 outputs predate the optional GPU-side fallback.
+    accepted = [expected_sources, {**expected_sources,
+                "stage1_pcm.py": "c5a219ffe7ca53324e6ca9dd42a528d68c7580b1af8fcafe253cd603d212cf69"}]
+    if plan["stage"] == "S1" and plan["planner_sha256"] == data.LEGACY_S1_PLANNER:
+        accepted.append({**expected_sources, "stage1_data.py": data.LEGACY_S1_PLANNER,
+                         "stage1_pcm.py": "b0dd4024c4fd5468d741b24cc4dd05e29d484c0b2c072cbf779b9b65123501f8"})
+    if plan["stage"] in ("S1", "S2", "S3") and plan["planner_sha256"] == data.PRE_SUPPLEMENT_PLANNER:
+        accepted.append({**expected_sources, "stage1_data.py": data.PRE_SUPPLEMENT_PLANNER,
+                         "stage1_pcm.py": "e0e26f0730462267b46f6ffef079ea07e24e907374df679aa17dcc97ae95d519"})
     for path in sorted(candidates):
         report = read(path)
         if report["plan_id"] != plan["plan_id"]:
             continue
-        accepted = [expected_sources]
-        if plan["stage"] == "S1" and plan["planner_sha256"] == data.LEGACY_S1_PLANNER:
-            accepted.append({**expected_sources, "stage1_data.py": data.LEGACY_S1_PLANNER,
-                             "stage1_pcm.py": "b0dd4024c4fd5468d741b24cc4dd05e29d484c0b2c072cbf779b9b65123501f8"})
-        if plan["stage"] in ("S1", "S2", "S3") and plan["planner_sha256"] == data.PRE_SUPPLEMENT_PLANNER:
-            accepted.append({**expected_sources, "stage1_data.py": data.PRE_SUPPLEMENT_PLANNER,
-                             "stage1_pcm.py": "e0e26f0730462267b46f6ffef079ea07e24e907374df679aa17dcc97ae95d519"})
         require(report["cache_id"] == canonical_hash({k: v for k, v in report.items() if k != "cache_id"})
                 and report["stage"] == plan["stage"] and report["source_sha256"] in accepted
                 and report["format"] == "mono PCM16 little-endian 16000 Hz" and not report["test_read"],
@@ -162,17 +164,22 @@ def mounted_entries(args, plan, numbers):
             require(item["block_sha256"] == block["sha256"] and item["bytes"] == block["samples"] * 2,
                     f"Mounted plan differs at block {n}")
             filename = item.get("storage", "pcm.bin")
-            require(filename in ("pcm.bin", "pcm.flac") and (folder / "cache.json").is_file()
-                    and (folder / filename).is_file()
-                    and (folder / filename).stat().st_size == item.get("stored_bytes", item["bytes"]),
-                    f"Missing or incomplete mounted audio for block {n}")
+            require(filename in ("pcm.bin", "pcm.flac"), f"Unexpected cache format for block {n}")
+            if not (folder / "cache.json").is_file() or not (folder / filename).is_file():
+                if allow_missing:
+                    print(f"Block {n}: mounted cache files missing in {path.parent}", flush=True)
+                    continue
+                raise ValueError(f"Missing mounted cache files for block {n}")
+            require((folder / filename).stat().st_size == item.get("stored_bytes", item["bytes"]),
+                    f"Incorrect mounted audio size for block {n}")
             if n in entries:
                 require(entries[n][1]["pcm_sha256"] == item["pcm_sha256"]
                         and entries[n][1]["block_sha256"] == item["block_sha256"],
                         "Conflicting cache receipts. Set PCM_REPORT_OVERRIDE.")
                 continue
             entries[n] = (folder, item, report["cache_id"])
-    require(set(entries) == set(numbers), f"Missing mounted cache for blocks {sorted(set(numbers)-entries.keys())}. Attach Notebook 45.")
+    if not allow_missing:
+        require(set(entries) == set(numbers), f"Missing mounted cache for blocks {sorted(set(numbers)-entries.keys())}. Attach Notebook 45.")
     return entries
 
 
@@ -241,7 +248,14 @@ def stage_block(args, policy, plan, n, entries):
 def summarize(args):
     progress = read(args.root / "stage1-progress.json")
     blocks = []
+    rendered = []
     for entry in progress["history"]:
+        if entry.get("pcm_origin") == "rendered":
+            rendered.append({"block": entry["block"], "pcm_sha256": entry["pcm_sha256"],
+                             "total_gpu_session_preparation_seconds": entry["render_seconds"],
+                             "training_seconds": entry["train_seconds"],
+                             "validation_seconds": entry["validation"]["seconds"]})
+            continue
         path = args.root / "pcm-read" / f"block-{entry['block']:04d}.json"
         if not path.is_file():
             continue
@@ -255,13 +269,15 @@ def summarize(args):
                        "validation_seconds": entry["validation"]["seconds"]})
         print(f"Block {entry['block']} | CPU render {timing['cpu_render_seconds']:.1f} s | "
               f"GPU session preparation {overhead:.1f} s | training {entry['train_seconds']:.1f} s", flush=True)
-    if not blocks:
+    if not blocks and not rendered:
         return
+    first = min(item["block"] for item in blocks + rendered)
     write(args.root / "stage1-pcm-read.json", {"stage": progress["identity"]["stage"], "plan_id": progress["plan_id"], "blocks": blocks,
+          "rendered_in_session": rendered,
           "progress_sha256": hash_file(args.root / "stage1-progress.json"),
           "previous_block_preparation_seconds": {str(e["block"]): e["render_seconds"] for e in progress["history"]
                                             if not (args.root / "pcm-read" / f"block-{e['block']:04d}.json").exists()
-                                            and e["block"] < blocks[0]["block"]}})
+                                            and e["block"] < first}})
 
 
 def main():

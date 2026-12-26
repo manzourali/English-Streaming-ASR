@@ -29,7 +29,7 @@ BLOCKS_THIS_RUN = 50  # Train all remaining blocks, or set 15 for a shorter invo
 PARENT_REVIEW_OVERRIDE = ""  # Optional previous completed stage1-review.json.
 SESSION_HOURS = 18.0 # Maximum wall-clock time per invocation, checked at block boundaries.
 RESUME_STAGE1 = False  # True only when attaching the previous Notebook 44 output in a fresh session.
-USE_PCM_CACHE = True  # Discover all matching Notebook 45 outputs.
+USE_PCM_CACHE = True  # Use mounted blocks and render missing blocks from the frozen Train sources.
 PCM_REPORT_OVERRIDE = ""  # Optional exact path to pcm-cache-review.json.
 RESUME_REPORT_OVERRIDE = "" # Exact stage1-progress.json if mounted predecessor is ambiguous.
 INIT_REVIEW_OVERRIDE = ""   # Exact reviewed stage1-init-review.json if needed.
@@ -140,7 +140,9 @@ RUNNER = '''def execute_stage1(action):
                "--audio-ld-library-path", GPU_ENV.get("LD_LIBRARY_PATH", ""),
                "--blocks-this-run", str(BLOCKS_THIS_RUN), "--session-hours", str(SESSION_HOURS), *options]
     if USE_PCM_CACHE:
-        command.extend(["--use-pcm-cache", "--override", PCM_REPORT_OVERRIDE])
+        command.extend(["--use-pcm-cache", "--override", PCM_REPORT_OVERRIDE,
+                        "--parent-override", PARENT_REVIEW_OVERRIDE, "--libri-override", LIBRI_OVERRIDE,
+                        "--init-override", INIT_REVIEW_OVERRIDE])
     run_logged(command, action, GPU_ENV)
 
 execute_stage1("train")'''
@@ -208,14 +210,16 @@ def main():
     native_setup = GPU_SETUP.split('# Obtain only the official checkpoint', 1)[0] + '\nprint("Pinned GPU runtime and Icefall checkout ready for CFT", flush=True)'
     native_setup = native_setup.replace('run_logged(["nvidia-smi"], "gpu-device", GPU_ENV)', GPU_CHECK)
     add("code", native_setup)
-    add("markdown", "## 5. Train or resume the current stage\n\nThe runner reproduces the parent or latest Dev results. With USE_PCM_CACHE=True it checks coverage across all mounted outputs before training. Each block is staged, verified and released after its checkpoint is committed. A single invocation can train all remaining blocks. To continue in the same session, change BLOCKS_THIS_RUN in a separate cell and rerun section 5.")
+    add("markdown", "## 5. Train or resume the current stage\n\nThe runner reproduces the parent or latest Dev results. With USE_PCM_CACHE=True it lists missing blocks, uses the verified mounted audio where available and renders missing blocks from the original Train inputs as they are reached. Keep all original inputs attached. Invalid hashes or inconsistent receipts stop the run. Only one block occupies temporary PCM storage at a time. To continue in the same session, change BLOCKS_THIS_RUN in a separate cell and rerun section 5.")
     add("code", RUNNER)
-    add("markdown", "## 6. Evaluate latest and selected checkpoints and save reports\n\nRun the full SURT bridge evaluation for the latest and selected recognizer weights, keep the full official A0 result as the reference and measure the four fixed Dev panels. Save the aggregate stage report and model-only transfer export. In cached mode stage1-pcm-read.json reports transfer time, local verification and training time separately. The full bridge is a transfer diagnostic; full-model mixture training is a later phase. Test remains unused. If the run was stopped at a durable block, this section can still report all committed work.")
+    add("markdown", "## 6. Evaluate latest and selected checkpoints and save reports\n\nRun the full SURT bridge evaluation for the latest and selected recognizer weights. Save the aggregate stage report and model-only transfer export. In cached mode stage1-pcm-read.json lists mounted transfers under blocks and locally generated PCM under rendered_in_session. The full bridge is a transfer diagnostic. Test remains unused. If the run stopped at a durable block, this section can still report all committed work.")
     add("code", '''execute_stage1("report")
 from IPython.display import FileLink, display
 names = ["stage1-plan-review.json", "stage1-progress.json", "stage1-review.json", "stage1-selected-single.pt"]
 if USE_PCM_CACHE and (ROOT / "stage1-pcm-read.json").is_file():
     names.append("stage1-pcm-read.json")
+    timings = json.loads((ROOT / "stage1-pcm-read.json").read_text())
+    print("Locally rendered blocks:", [b["block"] for b in timings.get("rendered_in_session", [])])
 for name in names:
     path = ROOT / name
     print(f"{name} | {path.stat().st_size:,} bytes", flush=True)
