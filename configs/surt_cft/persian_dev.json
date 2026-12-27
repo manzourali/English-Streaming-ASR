@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "seed": 20261227,
+  "clips_per_group": 1024,
+  "bootstrap_replicates": 2000,
+  "checkpoints": {
+    "S2": {
+      "block": 48,
+      "step": 80078,
+      "review_sha256": "2d55b3277ac94fad2074c5e013c37271e7c336dc46a61c61da79cb68fbc085f5",
+      "export_sha256": "c26dad4b0e3152b674b15669c85913818c2f61a7d6c1070b8de4662c86390489"
+    },
+    "S3": {
+      "block": 46,
+      "step": 118618,
+      "review_sha256": "65a2f09c1b40fb4d749b4af7221e00c7bfbbce8d3baad2d53c8cf848926661a8",
+      "export_sha256": "7f93b6c6b3fde8c57f7f9f994cb5536f5b64b357089b32cc31358f2ed656dffa"
+    }
+  }
+}
