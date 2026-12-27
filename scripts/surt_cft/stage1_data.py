@@ -27,6 +27,7 @@ STAGE_MIXES = {
 }
 LEGACY_S1_PLANNER = "6abdd5d69a3124fe55bdfdeb2be710cf5aeb19637ed1b49359ac8f2d0f637f1e"
 PRE_SUPPLEMENT_PLANNER = "38677d3754a606a7d5edf39a99672778a9134563a39ceacc6816aa042f8d98a2"
+S4_PLANNER = "daf2f4d1c69548ef95b6438e2324d493ab021dd6a759ce44c78eb4d90be1d42e"
 
 
 def stage_policy(source, stage, mix):
@@ -113,14 +114,15 @@ def matches_plan(plan, policy, args):
     planner = hash_file(args.source / "stage1_data.py")
     legacy = (plan.get("stage") == "S1" and plan.get("planner_sha256") == LEGACY_S1_PLANNER
               and policy["duration_shares"] == read(args.source / "stage1.json")["duration_shares"])
-    previous = (plan.get("stage") in ("S1", "S2", "S3")
-                and plan.get("planner_sha256") == PRE_SUPPLEMENT_PLANNER)
+    previous = ((plan.get("stage") in ("S1", "S2", "S3")
+                 and plan.get("planner_sha256") == PRE_SUPPLEMENT_PLANNER)
+                or (plan.get("stage") == "S4" and plan.get("planner_sha256") == S4_PLANNER))
     if "fa_noisy_supplement" in plan:
         supplement = plan["fa_noisy_supplement"]
-        require(plan["stage"] == "S4"
+        require(plan["stage"] in ("S4", "S5")
                 and supplement["dataset_policy_sha256"] == hash_file(args.source / "dataset_preparation.json")
                 and supplement["noise_manifest_sha256"] == read(args.source / "baseline.json")["manifest_sha256"]["PRIVATE-noise.jsonl"],
-                "S4 supplemental noise policy differs")
+                "Supplemental noise policy differs")
     return (plan.get("stage") == policy["stage"] and plan.get("seed") == policy["seed"]
             and plan.get("policy_sha256") == hash_file(args.source / "stage1.json")
             and (plan.get("planner_sha256") == planner or legacy or previous)
@@ -142,9 +144,9 @@ def verify_plan(folder, policy, args):
 
 
 def persian_noise_supplement(args, policy, pools, available, targets):
-    """Reserve distinct frozen CV27 Train clips for the S4 noisy shortfall."""
+    """Reserve distinct frozen CV27 Train clips for the S4 or S5 noisy shortfall."""
     missing = targets.get("FA-noisy", 0) - available["FA-noisy"]
-    if policy["stage"] != "S4" or missing <= 0:
+    if policy["stage"] not in ("S4", "S5") or missing <= 0:
         return None
     require(available["FA-clean"] >= targets.get("FA-clean", 0) + missing,
             "Insufficient distinct Persian Train audio for the clean and noisy targets")
@@ -154,7 +156,7 @@ def persian_noise_supplement(args, policy, pools, available, targets):
     noise = sorted((r for r in read_rows(path) if r["split"] == "train"), key=lambda r: r["id"])
     require(noise, "Missing MUSAN Train noise")
     snrs = read(args.source / "dataset_preparation.json")["snr_db"]
-    print(f"S4 | CV27 + MUSAN Train supplement: {missing / SAMPLE_RATE / 3600:.3f} h", flush=True)
+    print(f"{policy['stage']} | CV27 + MUSAN Train supplement: {missing / SAMPLE_RATE / 3600:.3f} h", flush=True)
     candidates = balanced_candidates(pools["FA-clean"], policy["seed"], "FA-noisy-cv27")
     return candidates, noise, snrs
 
