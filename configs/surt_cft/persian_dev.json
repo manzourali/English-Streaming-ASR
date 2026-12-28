@@ -15,6 +15,12 @@
       "step": 118618,
       "review_sha256": "65a2f09c1b40fb4d749b4af7221e00c7bfbbce8d3baad2d53c8cf848926661a8",
       "export_sha256": "7f93b6c6b3fde8c57f7f9f994cb5536f5b64b357089b32cc31358f2ed656dffa"
+    },
+    "S4": {
+      "block": 28,
+      "step": 142008,
+      "review_sha256": "6815a6450ffa19a468cce8e75fcb2b36f2749b68477dc9ffabd4af041a788406",
+      "export_sha256": "98a76515e383b6129efc4b29b696e6e2804db32d987a858c05e72feeefe6be16"
     }
   }
 }

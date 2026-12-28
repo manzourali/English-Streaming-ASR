@@ -1,8 +1,9 @@
-"""Freeze a supplemental Persian Dev panel and compare two selected recognizers."""
+"""Freeze a supplemental Persian Dev panel and compare selected CFT recognizers."""
 
 import argparse
 from collections import defaultdict
 import hashlib
+from itertools import combinations
 import json
 from pathlib import Path
 import shutil
@@ -45,9 +46,11 @@ def checkpoints(inputs, cfg, policy):
                 f"Attach the complete {stage} output including stage1-selected-single.pt")
         exports[stage] = (report, model)
         print(f"Verified {stage} | selected block {best['block']} | update {best['step']:,}", flush=True)
-    s2, s3 = exports["S2"][0], exports["S3"][0]
-    require(s3["identity"]["parent_review_sha256"] == policy["checkpoints"]["S2"]["review_sha256"]
-            and s3["identity"]["parent_sha256"] == s2["best"]["sha256"], "S3 is not descended from selected S2")
+    for parent, child in (("S2", "S3"), ("S3", "S4")):
+        identity = exports[child][0]["identity"]
+        require(identity["parent_review_sha256"] == policy["checkpoints"][parent]["review_sha256"]
+                and identity["parent_sha256"] == exports[parent][0]["best"]["sha256"],
+                f"{child} is not descended from selected {parent}")
     return exports
 
 
@@ -145,9 +148,13 @@ def prepare(args, cfg, policy):
     quality = read(args.source / "quality_freeze.json")
     assembly = pinned_path(found["assembly-review.json"], cfg["assembly_report_sha256"], "Notebook 40 assembly")
     assembly_report = read(assembly)
-    require(freeze["assembly_report_sha256"] == quality["assembly_report_sha256"] == hash_file(assembly)
-            and assembly_report["known_exact_identity_splits_disjoint"] and assembly_report["global_split_frozen"]
-            and assembly_report["manifests"] == quality["assembly_manifests"], "Assembly split contract differs")
+    # Notebook 40 audits candidate splits. Only Notebook 41 signs the final freeze above.
+    require(freeze["assembly_report_sha256"] == quality["assembly_report_sha256"] == hash_file(assembly),
+            "Notebook 41 references a different Notebook 40 assembly")
+    require(assembly_report["attempt"] == quality["assembly_attempt"]
+            and assembly_report["known_exact_identity_splits_disjoint"]
+            and assembly_report["all_groups_splits_nonempty"], "Notebook 40 candidate splits differ")
+    require(assembly_report["manifests"] == quality["assembly_manifests"], "Notebook 40 manifest pins differ")
     catalogue = assembly.parent / "PRIVATE-unified-candidates.jsonl"
     manifest_hash(catalogue, quality["assembly_manifests"][catalogue.name])
     rows, stats = select(catalogue, train, fixed, rejected, policy)
@@ -279,8 +286,9 @@ def evaluate(args, cfg, policy):
             write(root / f"PRIVATE-{stage}-predictions.json", details)
             del model, state
             torch.cuda.empty_cache()
-    changes = paired(rows, predictions["S2"], predictions["S3"], policy)
-    write(root / "persian-dev-review.json", {"panel": panel, "models": metrics, "S3_minus_S2": changes,
+    changes = {f"{later}_minus_{earlier}": paired(rows, predictions[earlier], predictions[later], policy)
+               for earlier, later in combinations(sorted(predictions), 2)}
+    write(root / "persian-dev-review.json", {"panel": panel, "models": metrics, **changes,
           "bootstrap": {"unit": "speaker or source", "seed": policy["seed"], "replicates": policy["bootstrap_replicates"]},
           "decoder": "single recognizer, Icefall greedy_search_batch, same as Notebook 44",
           "scoring": "cft_metrics.score, fa", "icefall_revision": cfg["icefall_revision"], "runtime": runtime,
