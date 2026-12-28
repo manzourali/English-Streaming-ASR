@@ -26,6 +26,7 @@ import uuid
 
 os.umask(0o077)
 INPUT_ROOT = Path("/kaggle/input")
+COMPARISON = "S4-S5"  # Use "S2-S4" for the previous S2, S3 and S4 comparison.
 RUN_ID = globals().get("RUN_ID", "fa-dev-" + uuid.uuid4().hex[:12])
 if not re.fullmatch(r"[a-z0-9][a-z0-9-]{5,63}", RUN_ID):
     raise ValueError("Choose a unique, path-safe run ID.")
@@ -35,7 +36,8 @@ print("Persian Dev run:", RUN_ID, flush=True)
 
 PREPARE = '''DEV_CACHE = Path("/tmp/cft-persian-dev") / RUN_ID
 command = ["-u", str(SOURCE_DIR / "persian_dev.py"), "--root", str(ROOT),
-           "--source", str(SOURCE_DIR), "--inputs", str(INPUT_ROOT), "--cache", str(DEV_CACHE)]
+           "--source", str(SOURCE_DIR), "--inputs", str(INPUT_ROOT), "--cache", str(DEV_CACHE),
+           "--comparison", COMPARISON]
 run_logged([str(PYTHON), *command, "--action", "prepare", "--tokenizer-override", TOKENIZER_OVERRIDE],
            "prepare-persian-dev", ENV)
 '''
@@ -46,12 +48,12 @@ report = json.loads((ROOT / "persian-dev-review.json").read_text())
 print("Panel:", report["panel"]["panel_id"])
 print("Group | Stage | WER | CER | Word errors / words | Character errors / characters")
 for group in ("FA-clean", "FA-noisy"):
-    for stage in ("S2", "S3", "S4"):
+    for stage in sorted(report["models"]):
         m = report["models"][stage]["groups"][group]
         print(f"{group} | {stage} | {m['wer']:.2%} | {m['cer']:.2%} | "
               f"{m['word_errors']:,}/{m['reference_words']:,} | "
               f"{m['character_errors']:,}/{m['reference_characters']:,}")
-    for pair in ("S3_minus_S2", "S4_minus_S3", "S4_minus_S2"):
+    for pair in (key for key in report if "_minus_" in key):
         delta = report[pair][group]
         for metric in ("wer", "cer"):
             low, high = delta[metric + "_95ci_pp"]
@@ -127,13 +129,13 @@ def main():
     - Notebook 40 with the corrected assembly catalogue and all CV27 shards.
     - Notebook 41 with the original freeze, Train manifest and listening decisions.
     - Notebook 42 with the bilingual tokenizer.
-    - Notebook 44 for completed S2, S3 and S4, each with its review and selected single-speaker export.
+    - Notebook 44 for completed S4 and S5, each with its review and selected single-speaker export. For the historical S2-S4 comparison, attach S2, S3 and S4 instead.
 
     No training is performed. The evaluation uses Dev only. Keep the original 256-clip panel for training decisions and reserve Test for final evaluation. Keep all outputs private.
     """)
-    add("markdown", "## 1. Settings\n\nUse the defaults. The selected exports are pinned by SHA-256.")
+    add("markdown", "## 1. Settings\n\nUse the defaults for S4 versus S5. Start with a new run ID. The selected exports are pinned by SHA-256.")
     add("code", SETTINGS)
-    add("markdown", "## 2. Prepare the isolated audio runtime\n\nThe embedded sources reproduce the frozen data pipeline. If the previous version stopped at the assembly check, attach S4 and rerun this section with the same run ID before continuing.")
+    add("markdown", "## 2. Prepare the isolated audio runtime\n\nThe embedded sources reproduce the frozen data pipeline.")
     setup = SETUP.replace('ROOT = Path("/kaggle/working/cft-data") / (GROUP + "-" + GIGASPEECH_SUBSET if GROUP == "gigaspeech" else GROUP)',
                           'ROOT = Path("/kaggle/working/cft-data/persian-dev") / RUN_ID')
     setup = setup.replace('(ROOT / "cft-plan.json").exists() or (ROOT / "shards").exists() or any(ROOT.glob("catalog-*"))',
@@ -149,9 +151,9 @@ def main():
     add("markdown", "## 4. Prepare the pinned GPU environment\n\nVerify the Icefall revision and CUDA device. Continue after the CUDA preflight passes.")
     setup = GPU_SETUP.split("# Obtain only the official checkpoint", 1)[0]
     add("code", setup.replace('run_logged(["nvidia-smi"], "gpu-device", GPU_ENV)', GPU_CHECK))
-    add("markdown", """## 5. Decode with selected S2, S3 and S4
+    add("markdown", """## 5. Decode the selected checkpoints
 
-    Use the same input features, bilingual tokenizer, single-speaker recognizer, greedy search and normalized Persian scorer as Notebook 44. Report S3 minus S2, S4 minus S3 and S4 minus S2 in percentage points. Negative differences favor the later stage. The paired 95% intervals resample speakers or sources, preserving the pairing.
+    Use the same input features, bilingual tokenizer, single-speaker recognizer, greedy search and normalized Persian scorer as Notebook 44. The default compares S5 block 48 with S4 block 28 on the original 2,048-clip panel. Negative differences favor the later stage. The paired 95% intervals resample speakers or sources, preserving the pairing.
     """)
     add("code", '''run_logged([str(GPU_PYTHON), *command, "--action", "evaluate", "--icefall", str(ICE)],
            "compare-persian-dev", GPU_ENV)

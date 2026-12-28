@@ -156,7 +156,7 @@ def evaluate(args, cfg):
             "PSRB deduplication changed")
     policy = read(args.source / "persian_dev.json")
     pin = policy["checkpoints"]["S4"]
-    report, path = checkpoints(args.inputs, cfg, policy)["S4"]
+    report, path = checkpoints(args.inputs, cfg, {**policy, "checkpoints": {"S4": pin}})["S4"]
     runtime = environment(args.output, args.source, cfg)
     recipe = Recipe(args.icefall, cfg)
     _, tokenizer = load_tokenizers(args.root, cfg, args.source)

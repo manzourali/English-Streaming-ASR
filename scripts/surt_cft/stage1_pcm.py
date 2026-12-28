@@ -151,6 +151,9 @@ def mounted_entries(args, plan, numbers, *, allow_missing=False):
         for pcm_hash in ("c5a219ffe7ca53324e6ca9dd42a528d68c7580b1af8fcafe253cd603d212cf69",
                          "95ab99d1f16dcd513c73e663e0aa27d4f7d9aadc69612d09f579d00d40aa6f9e"):
             accepted.append({**expected_sources, "stage1_data.py": data.S4_PLANNER, "stage1_pcm.py": pcm_hash})
+    if plan["stage"] == "S5" and plan["planner_sha256"] == data.S5_PLANNER:
+        accepted.append({**expected_sources, "stage1_data.py": data.S5_PLANNER,
+                         "stage1_pcm.py": "06c8435336bf2d128588c4efcc6bb5bd82312faeeed417f60a62474ac9b9f38c"})
     for path in sorted(candidates):
         report = read(path)
         if report["plan_id"] != plan["plan_id"]:

@@ -3,6 +3,7 @@
   "seed": 20261227,
   "clips_per_group": 1024,
   "bootstrap_replicates": 2000,
+  "panel_id": "d1ed942ed664663b7aa809ec021b7954d97c56a24cdbe234715369302ee79d90",
   "checkpoints": {
     "S2": {
       "block": 48,
@@ -21,6 +22,12 @@
       "step": 142008,
       "review_sha256": "6815a6450ffa19a468cce8e75fcb2b36f2749b68477dc9ffabd4af041a788406",
       "export_sha256": "98a76515e383b6129efc4b29b696e6e2804db32d987a858c05e72feeefe6be16"
+    },
+    "S5": {
+      "block": 48,
+      "step": 181921,
+      "review_sha256": "bd414cfd41fe6573974b1f81b1b7400624720c7ecfc224b8378afd91830ade09",
+      "export_sha256": "3e337de9a48ce4ab007a075e7bd9ca39472a11e39e4f91b6ec98214203210a71"
     }
   }
 }

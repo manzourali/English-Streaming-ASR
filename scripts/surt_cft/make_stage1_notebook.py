@@ -8,7 +8,7 @@ SOURCES = {**BASE_SOURCES, "stage1_pcm.py": ROOT / "scripts/surt_cft/stage1_pcm.
            "stage1_data.py": ROOT / "scripts/surt_cft/stage1_data.py",
            "stage1_train.py": ROOT / "scripts/surt_cft/stage1_train.py"}
 
-STAGE_SETTINGS = """STAGE = "S2"  # S1 through S7. Use the same settings in all CPU and GPU sessions.
+STAGE_SETTINGS = """STAGE = "S6"  # Use the same stage in all CPU and GPU sessions.
 MIX_PCT = None  # Optional [EN-clean, EN-noisy, FA-clean, FA-noisy], integers totaling 100.
 STAGE_HOURS = 500.0
 BLOCK_HOURS = 10.0
@@ -195,7 +195,7 @@ def main():
 
     The selected previous-stage checkpoint supplies the recognizer, optimizer, scheduler and RNG. The fixed 256-clip Dev panels guide selection. Test stays reserved. Keep all outputs private.
     """)
-    add("markdown", "## 1. Settings\n\nMatch STAGE, MIX_PCT and both hour budgets to Notebook 45. The default S2 mix is 35% English clean, 35% English noisy, 25% Persian clean and 5% Persian noisy. Use a fresh RUN_ID for a new stage. For a same-session continuation, change only BLOCKS_THIS_RUN in a separate cell.")
+    add("markdown", "## 1. Settings\n\nMatch STAGE, MIX_PCT and both hour budgets to Notebook 45. The default S6 mix is 15% English clean, 15% English noisy, 40% Persian clean and 30% Persian noisy. Attach the complete S5 output and start a fresh RUN_ID. For a same-session continuation, change only BLOCKS_THIS_RUN in a separate cell.")
     add("code", SETTINGS)
     add("markdown", "## 2. Prepare the isolated pinned audio environment\n\nThe embedded source and dependency versions reproduce the Notebook 41 audio and augmentation pipeline. The CPU audio environment is independent of the pinned GPU model environment.")
     setup = SETUP.replace('ROOT = Path("/kaggle/working/cft-data") / (GROUP + "-" + GIGASPEECH_SUBSET if GROUP == "gigaspeech" else GROUP)',

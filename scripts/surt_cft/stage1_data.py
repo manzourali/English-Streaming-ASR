@@ -28,6 +28,8 @@ STAGE_MIXES = {
 LEGACY_S1_PLANNER = "6abdd5d69a3124fe55bdfdeb2be710cf5aeb19637ed1b49359ac8f2d0f637f1e"
 PRE_SUPPLEMENT_PLANNER = "38677d3754a606a7d5edf39a99672778a9134563a39ceacc6816aa042f8d98a2"
 S4_PLANNER = "daf2f4d1c69548ef95b6438e2324d493ab021dd6a759ce44c78eb4d90be1d42e"
+S5_PLANNER = "106f2de064c2ff929203584fb6b778a886e850a5aa7aadbd0ed3bdee7f24fa1b"
+SUPPLEMENT_STAGES = ("S4", "S5", "S6")
 
 
 def stage_policy(source, stage, mix):
@@ -116,10 +118,11 @@ def matches_plan(plan, policy, args):
               and policy["duration_shares"] == read(args.source / "stage1.json")["duration_shares"])
     previous = ((plan.get("stage") in ("S1", "S2", "S3")
                  and plan.get("planner_sha256") == PRE_SUPPLEMENT_PLANNER)
-                or (plan.get("stage") == "S4" and plan.get("planner_sha256") == S4_PLANNER))
+                or (plan.get("stage") == "S4" and plan.get("planner_sha256") == S4_PLANNER)
+                or (plan.get("stage") == "S5" and plan.get("planner_sha256") == S5_PLANNER))
     if "fa_noisy_supplement" in plan:
         supplement = plan["fa_noisy_supplement"]
-        require(plan["stage"] in ("S4", "S5")
+        require(plan["stage"] in SUPPLEMENT_STAGES
                 and supplement["dataset_policy_sha256"] == hash_file(args.source / "dataset_preparation.json")
                 and supplement["noise_manifest_sha256"] == read(args.source / "baseline.json")["manifest_sha256"]["PRIVATE-noise.jsonl"],
                 "Supplemental noise policy differs")
@@ -144,9 +147,9 @@ def verify_plan(folder, policy, args):
 
 
 def persian_noise_supplement(args, policy, pools, available, targets):
-    """Reserve distinct frozen CV27 Train clips for the S4 or S5 noisy shortfall."""
+    """Reserve distinct frozen CV27 Train clips for the Persian noisy shortfall."""
     missing = targets.get("FA-noisy", 0) - available["FA-noisy"]
-    if policy["stage"] not in ("S4", "S5") or missing <= 0:
+    if policy["stage"] not in SUPPLEMENT_STAGES or missing <= 0:
         return None
     require(available["FA-clean"] >= targets.get("FA-clean", 0) + missing,
             "Insufficient distinct Persian Train audio for the clean and noisy targets")

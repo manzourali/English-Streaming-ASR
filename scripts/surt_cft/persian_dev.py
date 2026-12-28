@@ -20,6 +20,7 @@ from stage1_data import discover_named
 
 MANIFEST = "PRIVATE-persian-dev.jsonl"
 GROUPS = {"FA-clean": ("cv27", "clean"), "FA-noisy": ("neyshekar", "synthetic")}
+COMPARISONS = {"S2-S4": ("S2", "S3", "S4"), "S4-S5": ("S4", "S5")}
 
 
 def checkpoints(inputs, cfg, policy):
@@ -46,7 +47,8 @@ def checkpoints(inputs, cfg, policy):
                 f"Attach the complete {stage} output including stage1-selected-single.pt")
         exports[stage] = (report, model)
         print(f"Verified {stage} | selected block {best['block']} | update {best['step']:,}", flush=True)
-    for parent, child in (("S2", "S3"), ("S3", "S4")):
+    stages = sorted(exports)
+    for parent, child in zip(stages, stages[1:]):
         identity = exports[child][0]["identity"]
         require(identity["parent_review_sha256"] == policy["checkpoints"][parent]["review_sha256"]
                 and identity["parent_sha256"] == exports[parent][0]["best"]["sha256"],
@@ -200,6 +202,7 @@ def prepare(args, cfg, policy):
              "quality": "Automated eligibility and PCM verification, no new individual listening review",
              "limitations": "Release-scoped identities and exact hashes only. Single-speaker status is not individually certified."}
     panel["panel_id"] = canonical_hash(panel)
+    require(panel["panel_id"] == policy["panel_id"], "The reconstructed panel differs from the original Notebook 46 panel")
     if (root / "panel-review.json").exists():
         require(read(root / "panel-review.json") == panel, "Existing panel differs, use a fresh run")
     write(root / "panel-review.json", panel)
@@ -244,7 +247,7 @@ def evaluate(args, cfg, policy):
 
     root = args.root
     panel = read(root / "panel-review.json")
-    require(panel["panel_id"] == canonical_hash({k: v for k, v in panel.items() if k != "panel_id"})
+    require(panel["panel_id"] == policy["panel_id"] == canonical_hash({k: v for k, v in panel.items() if k != "panel_id"})
             and panel["data_freeze_id"] == cfg["data_freeze_id"] and panel["tokenizer_sha256"] == cfg["tokenizer_sha256"]
             and panel["manifest_sha256"] == hash_file(root / MANIFEST), "Frozen panel differs")
     rows = read_rows(root / MANIFEST)
@@ -298,12 +301,14 @@ def evaluate(args, cfg, policy):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--action", choices=("prepare", "evaluate"), required=True)
+    parser.add_argument("--comparison", choices=COMPARISONS, default="S2-S4")
     for name in ("root", "inputs", "source", "cache"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--icefall", type=Path)
     parser.add_argument("--tokenizer-override", default="")
     args = parser.parse_args()
     cfg, policy = read(args.source / "baseline.json"), read(args.source / "persian_dev.json")
+    policy["checkpoints"] = {stage: policy["checkpoints"][stage] for stage in COMPARISONS[args.comparison]}
     if args.action == "prepare":
         prepare(args, cfg, policy)
     else:
