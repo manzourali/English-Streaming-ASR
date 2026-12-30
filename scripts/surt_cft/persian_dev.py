@@ -20,7 +20,7 @@ from stage1_data import discover_named
 
 MANIFEST = "PRIVATE-persian-dev.jsonl"
 GROUPS = {"FA-clean": ("cv27", "clean"), "FA-noisy": ("neyshekar", "synthetic")}
-COMPARISONS = {"S2-S4": ("S2", "S3", "S4"), "S4-S5": ("S4", "S5")}
+COMPARISONS = {"S2-S4": ("S2", "S3", "S4"), "S4-S5": ("S4", "S5"), "S5-S6": ("S5", "S6")}
 
 
 def checkpoints(inputs, cfg, policy):

@@ -8,9 +8,9 @@ SOURCES = {**BASE_SOURCES, "stage1_pcm.py": ROOT / "scripts/surt_cft/stage1_pcm.
            "stage1_data.py": ROOT / "scripts/surt_cft/stage1_data.py",
            "stage1_train.py": ROOT / "scripts/surt_cft/stage1_train.py"}
 
-STAGE_SETTINGS = """STAGE = "S6"  # Use the same stage in all CPU and GPU sessions.
+STAGE_SETTINGS = """STAGE = "S7"  # Use the same stage in all CPU and GPU sessions.
 MIX_PCT = None  # Optional [EN-clean, EN-noisy, FA-clean, FA-noisy], integers totaling 100.
-STAGE_HOURS = 500.0
+STAGE_HOURS = 470.0  # S7: 376 Persian hours from 384.02 eligible hours.
 BLOCK_HOURS = 10.0
 PLAN_OVERRIDE = ""  # Optional path to a matching plan/stage1-plan.json.
 """
@@ -25,7 +25,7 @@ os.umask(0o077)
 if not re.fullmatch(r"[a-z0-9][a-z0-9-]{5,63}", RUN_ID):
     raise ValueError("Choose a unique, path-safe RUN_ID")
 INPUT_ROOT = Path("/kaggle/input")
-BLOCKS_THIS_RUN = 50  # Train all remaining blocks, or set 15 for a shorter invocation.
+BLOCKS_THIS_RUN = 15  # Review English retention before continuing with the remaining 32 blocks.
 PARENT_REVIEW_OVERRIDE = ""  # Optional previous completed stage1-review.json.
 SESSION_HOURS = 18.0 # Maximum wall-clock time per invocation, checked at block boundaries.
 RESUME_STAGE1 = False  # True only when attaching the previous Notebook 44 output in a fresh session.
@@ -195,7 +195,7 @@ def main():
 
     The selected previous-stage checkpoint supplies the recognizer, optimizer, scheduler and RNG. The fixed 256-clip Dev panels guide selection. Test stays reserved. Keep all outputs private.
     """)
-    add("markdown", "## 1. Settings\n\nMatch STAGE, MIX_PCT and both hour budgets to Notebook 45. The default S6 mix is 15% English clean, 15% English noisy, 40% Persian clean and 30% Persian noisy. Attach the complete S5 output and start a fresh RUN_ID. For a same-session continuation, change only BLOCKS_THIS_RUN in a separate cell.")
+    add("markdown", "## 1. Settings\n\nMatch STAGE, MIX_PCT and both hour budgets to Notebook 45. S7 uses 470 hours in 47 blocks, with 10% English clean, 10% English noisy, 40% Persian clean and 40% Persian noisy. Attach the complete S6 output and start a fresh RUN_ID. Review the first 15 blocks before continuing. For a same-session continuation, change only BLOCKS_THIS_RUN in a separate cell.")
     add("code", SETTINGS)
     add("markdown", "## 2. Prepare the isolated pinned audio environment\n\nThe embedded source and dependency versions reproduce the Notebook 41 audio and augmentation pipeline. The CPU audio environment is independent of the pinned GPU model environment.")
     setup = SETUP.replace('ROOT = Path("/kaggle/working/cft-data") / (GROUP + "-" + GIGASPEECH_SUBSET if GROUP == "gigaspeech" else GROUP)',

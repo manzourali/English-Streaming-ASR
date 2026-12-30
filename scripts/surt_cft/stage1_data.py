@@ -29,7 +29,8 @@ LEGACY_S1_PLANNER = "6abdd5d69a3124fe55bdfdeb2be710cf5aeb19637ed1b49359ac8f2d0f6
 PRE_SUPPLEMENT_PLANNER = "38677d3754a606a7d5edf39a99672778a9134563a39ceacc6816aa042f8d98a2"
 S4_PLANNER = "daf2f4d1c69548ef95b6438e2324d493ab021dd6a759ce44c78eb4d90be1d42e"
 S5_PLANNER = "106f2de064c2ff929203584fb6b778a886e850a5aa7aadbd0ed3bdee7f24fa1b"
-SUPPLEMENT_STAGES = ("S4", "S5", "S6")
+S6_PLANNER = "8e7c469fff5746476da8f2e2d9b434ad8e8d703c11c14888cb130febc90b806a"
+SUPPLEMENT_STAGES = ("S4", "S5", "S6", "S7")
 
 
 def stage_policy(source, stage, mix):
@@ -119,7 +120,8 @@ def matches_plan(plan, policy, args):
     previous = ((plan.get("stage") in ("S1", "S2", "S3")
                  and plan.get("planner_sha256") == PRE_SUPPLEMENT_PLANNER)
                 or (plan.get("stage") == "S4" and plan.get("planner_sha256") == S4_PLANNER)
-                or (plan.get("stage") == "S5" and plan.get("planner_sha256") == S5_PLANNER))
+                or (plan.get("stage") == "S5" and plan.get("planner_sha256") == S5_PLANNER)
+                or (plan.get("stage") == "S6" and plan.get("planner_sha256") == S6_PLANNER))
     if "fa_noisy_supplement" in plan:
         supplement = plan["fa_noisy_supplement"]
         require(plan["stage"] in SUPPLEMENT_STAGES
@@ -151,8 +153,10 @@ def persian_noise_supplement(args, policy, pools, available, targets):
     missing = targets.get("FA-noisy", 0) - available["FA-noisy"]
     if policy["stage"] not in SUPPLEMENT_STAGES or missing <= 0:
         return None
-    require(available["FA-clean"] >= targets.get("FA-clean", 0) + missing,
-            "Insufficient distinct Persian Train audio for the clean and noisy targets")
+    required = targets.get("FA-clean", 0) + missing
+    require(available["FA-clean"] >= required,
+            f"Need {required / SAMPLE_RATE / 3600:.2f} distinct CV27 Train hours for clean and noisy speech; "
+            f"available {available['FA-clean'] / SAMPLE_RATE / 3600:.2f} h. Reduce STAGE_HOURS.")
     base = read(args.source / "baseline.json")
     paths = discover_named(args.inputs, ("PRIVATE-noise.jsonl",))["PRIVATE-noise.jsonl"]
     path = pinned_path(paths, base["manifest_sha256"]["PRIVATE-noise.jsonl"], "Notebook 41 MUSAN manifest")

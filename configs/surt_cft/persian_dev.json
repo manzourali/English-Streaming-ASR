@@ -28,6 +28,12 @@
       "step": 181921,
       "review_sha256": "bd414cfd41fe6573974b1f81b1b7400624720c7ecfc224b8378afd91830ade09",
       "export_sha256": "3e337de9a48ce4ab007a075e7bd9ca39472a11e39e4f91b6ec98214203210a71"
+    },
+    "S6": {
+      "block": 37,
+      "step": 212563,
+      "review_sha256": "35284220612feccd4b5e99996256b3e470fd715c8c610d40c60bb65ea3d9706f",
+      "export_sha256": "2f786bae6299f4aae1e29a8cb64a897b5d4b27874e1a66a7cef6cc47cd2f0061"
     }
   }
 }

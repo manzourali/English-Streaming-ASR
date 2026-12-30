@@ -26,7 +26,7 @@ import uuid
 
 os.umask(0o077)
 INPUT_ROOT = Path("/kaggle/input")
-COMPARISON = "S4-S5"  # Use "S2-S4" for the previous S2, S3 and S4 comparison.
+COMPARISON = "S5-S6"  # Historical comparisons: "S4-S5" or "S2-S4".
 RUN_ID = globals().get("RUN_ID", "fa-dev-" + uuid.uuid4().hex[:12])
 if not re.fullmatch(r"[a-z0-9][a-z0-9-]{5,63}", RUN_ID):
     raise ValueError("Choose a unique, path-safe run ID.")
@@ -129,11 +129,11 @@ def main():
     - Notebook 40 with the corrected assembly catalogue and all CV27 shards.
     - Notebook 41 with the original freeze, Train manifest and listening decisions.
     - Notebook 42 with the bilingual tokenizer.
-    - Notebook 44 for completed S4 and S5, each with its review and selected single-speaker export. For the historical S2-S4 comparison, attach S2, S3 and S4 instead.
+    - Notebook 44 for completed S5 and S6, each with its review and selected single-speaker export. For historical comparisons, attach the corresponding stages. The optional PSRB evaluation also requires S4.
 
     No training is performed. The evaluation uses Dev only. Keep the original 256-clip panel for training decisions and reserve Test for final evaluation. Keep all outputs private.
     """)
-    add("markdown", "## 1. Settings\n\nUse the defaults for S4 versus S5. Start with a new run ID. The selected exports are pinned by SHA-256.")
+    add("markdown", "## 1. Settings\n\nUse the defaults for S5 versus S6. Start with a new run ID. The selected exports are pinned by SHA-256.")
     add("code", SETTINGS)
     add("markdown", "## 2. Prepare the isolated audio runtime\n\nThe embedded sources reproduce the frozen data pipeline.")
     setup = SETUP.replace('ROOT = Path("/kaggle/working/cft-data") / (GROUP + "-" + GIGASPEECH_SUBSET if GROUP == "gigaspeech" else GROUP)',
@@ -153,7 +153,7 @@ def main():
     add("code", setup.replace('run_logged(["nvidia-smi"], "gpu-device", GPU_ENV)', GPU_CHECK))
     add("markdown", """## 5. Decode the selected checkpoints
 
-    Use the same input features, bilingual tokenizer, single-speaker recognizer, greedy search and normalized Persian scorer as Notebook 44. The default compares S5 block 48 with S4 block 28 on the original 2,048-clip panel. Negative differences favor the later stage. The paired 95% intervals resample speakers or sources, preserving the pairing.
+    Use the same input features, bilingual tokenizer, single-speaker recognizer, greedy search and normalized Persian scorer as Notebook 44. The default compares S6 block 37 with S5 block 48 on the original 2,048-clip panel. Negative differences favor the later stage. The paired 95% intervals resample speakers or sources, preserving the pairing.
     """)
     add("code", '''run_logged([str(GPU_PYTHON), *command, "--action", "evaluate", "--icefall", str(ICE)],
            "compare-persian-dev", GPU_ENV)

@@ -17,7 +17,7 @@ RUN_ID = globals().get("RUN_ID", "pcm-" + uuid.uuid4().hex[:12])
 if not re.fullmatch(r"[a-z0-9][a-z0-9-]{5,63}", RUN_ID):
     raise ValueError("Choose a unique, path-safe RUN_ID")
 INPUT_ROOT = Path("/kaggle/input")
-''' + STAGE_SETTINGS + '''BLOCKS = list(range(1, 19))  # Other sessions use range(19, 35) and range(35, 51).
+''' + STAGE_SETTINGS + '''BLOCKS = list(range(1, 19))  # Other sessions use range(19, 35) and range(35, 48).
 if not re.fullmatch(r"S[1-7]", STAGE):
     raise ValueError("Choose a stage from S1 through S7.")
 COMPRESS = True  # Stream lossless FLAC to disk and verify the decoded PCM.
@@ -80,9 +80,9 @@ def main():
 
     Use private Kaggle CPU sessions with Internet enabled for the pinned environment. Attach the final outputs of Notebooks 37 (Neyshekar and MUSAN), 39 (GigaSpeech), 40 (CV27), 41 (frozen Train and noise manifests) and `victorling/librispeech-clean`. Each session builds the same deterministic plan and renders only the requested blocks. No earlier cache or training output is required.
 
-    For a 500-hour stage, run the three sessions concurrently with identical stage settings and ranges 1–18, 19–34 and 35–50. The default S6 mix is 15% English clean, 15% English noisy, 40% Persian clean and 30% Persian noisy. English noisy is split equally between natural and synthetic recordings.
+    For S7, run three sessions with the same 470-hour plan and ranges 1–18, 19–34 and 35–47. The default mix is 10% English clean, 10% English noisy, 40% Persian clean and 40% Persian noisy. English noisy is split equally between natural and synthetic recordings.
 
-    For S6, the Persian noisy target is 150 hours. The planner uses about 91.30 hours of Neyshekar and 58.70 hours of additional CV27, both mixed with MUSAN Train noise. These CV27 recordings are distinct from the 200 hours of clean Persian. Section 4 prints the source durations for the entire stage.
+    The 376-hour Persian target fits the 384.02 hours of eligible Persian recordings. For 188 hours of noisy Persian, the planner uses about 91.30 hours of Neyshekar and 96.70 hours of additional CV27, both mixed with MUSAN Train noise. These CV27 recordings are distinct from the 188 hours of clean Persian. Section 4 prints the source durations for the entire stage.
     """)
     add("markdown", "## 1. Settings\n\nKeep the same STAGE, MIX_PCT, STAGE_HOURS and BLOCK_HOURS across sessions. Change BLOCKS only. Keep COMPRESS=True for lossless FLAC, especially for 18 blocks. The actual storage ratio depends on the audio. The builder protects the 2 GiB reserve and verifies the decoded PCM digest.")
     add("code", SETTINGS)
@@ -94,7 +94,7 @@ def main():
     add("code", embedded_source(SOURCES) + setup)
     add("markdown", "## 3. Freeze the plan and prepare the selected audio\n\nCheck the pinned Train manifest, select duration-balanced source rounds and render only the requested blocks. On retry, keep the same RUN_ID and settings. Verified completed blocks are reused.")
     add("code", BUILD)
-    add("markdown", "## 4. Review and save\n\nCheck that all three sessions print the same plan ID. Keep the plan, PCM directory and review together. Save Version with Files privately for each range, for example CFT-S6-PCM-B01-B18, CFT-S6-PCM-B19-B34 and CFT-S6-PCM-B35-B50.")
+    add("markdown", "## 4. Review and save\n\nCheck that all three sessions print the same plan ID. Keep the plan, PCM directory and review together. Save Version with Files privately for each range, for example CFT-S7-PCM-B01-B18, CFT-S7-PCM-B19-B34 and CFT-S7-PCM-B35-B47.")
     add("code", SHOW)
     add("markdown", "## 5. Continue in Notebook 44\n\nAttach the three saved outputs as inputs. Use the same stage settings and leave PCM_REPORT_OVERRIDE empty. Attach the previous completed stage for S2 onward. The GPU runner checks the entire requested range and stages one verified block at a time.")
     notebook.update(cells=cells, nbformat=4, nbformat_minor=5,
