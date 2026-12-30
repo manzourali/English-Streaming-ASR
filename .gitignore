@@ -6,6 +6,7 @@ __pycache__/
 venv/
 .env
 checkpoints/*
+output/*
 outputs/*
 !outputs/audit
 data/*
